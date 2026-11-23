@@ -4,24 +4,24 @@
 
 ## Purpose
 
-One page where the owner sees at a glance what waits on them, opens an intent's babysitter as a chat,
+One page where the owner sees at a glance what waits on them, opens an intent's delegator as a chat,
 and catches up on what it is about without reading the history.
 
 ## Requirements
 
 ### CHAT-1 · A tree on the left, like a file explorer
-The sidebar is a foldable tree: repo, then status section, then babysitter, then its sub-agents.
+The sidebar is a foldable tree: repo, then status section, then delegator, then its sub-agents.
 - Sections in order: 👉 Waiting on you, 🤖 Working, 💤 Waiting, ✅ Done. Empty sections are hidden.
   Folded nodes are remembered in the browser.
 - Verified by `tests/tree.test.ts`: "groups by repo and status".
 
 ### CHAT-2 · The status at one look
-Each babysitter row starts with its status emoji and its 2–3 word title.
+Each delegator row starts with its status emoji and its 2–3 word title.
 - Sub-agent rows show their role, stage and round (`builder · spec · r2`) and their own emoji.
 - Verified by `tests/tree.test.ts`.
 
 ### CHAT-3 · The chat
-Opening a babysitter shows its conversation and a box to write to it; the owner talks only to babysitters.
+Opening a delegator shows its conversation and a box to write to it; the owner talks only to delegators.
 - Built on assistant-ui's thread and composer primitives. Sub-agents open read-only: their prompts,
   answers and tool calls.
 
@@ -31,7 +31,7 @@ stage marked, the next step, and the progress (round, pull request links, verdic
 - Stage track: intent → spec → plan → build & MR → deploy → watch → done / rollback.
 
 ### CHAT-5 · Approve from the header
-When a babysitter waits at a gate, the header has an Approve button next to the pull request link.
+When a delegator waits at a gate, the header has an Approve button next to the pull request link.
 
 ### CHAT-6 · Live
 The page updates as agents work, without a reload.
@@ -42,20 +42,20 @@ The page is served on 127.0.0.1 only, with no login.
 
 ### CHAT-8 · Chapters
 A chat is split into chapters, so the owner can tell what happened at each stage and jump to it.
-- A babysitter's messages carry the stage they were written in (Intent, Spec, Plan, Build & MR, Deploy, Watch,
+- A delegator's messages carry the stage they were written in (Intent, Spec, Plan, Build & MR, Deploy, Watch,
   Done); a builder's or verifier's carry their round (Round 1, Round 2…). A divider starts each chapter, and a
   list at the top right jumps to them. A chapter met again (after the owner asked for changes) is numbered.
-- Verified by `tests/chat.test.ts`: "chat: babysitter messages fall in stage chapters, sub-agent messages in rounds".
+- Verified by `tests/chat.test.ts`: "chat: delegator messages fall in stage chapters, sub-agent messages in rounds".
 
-### CHAT-9 · The babysitter's chat links to its agents and pull requests
-Each time a builder or verifier works, and each time a pull request opens or merges, the babysitter says so with a link.
+### CHAT-9 · The delegator's chat links to its agents and pull requests
+Each time a builder or verifier works, and each time a pull request opens or merges, the delegator says so with a link.
 - A message's `ref` is `{ kind: "agent" | "pr", id, label }`; it shows as a card: "Open chat →" for an agent,
   "GitHub ↗" for a GitHub pull request, "Open →" for a local one.
-- Verified by `tests/chat.test.ts`: "chat: the babysitter links each builder, verifier round and pull request".
+- Verified by `tests/chat.test.ts`: "chat: the delegator links each builder, verifier round and pull request".
 
 ### CHAT-10 · A sub-agent's chat is its whole session
 Opening a builder or verifier shows its own session: every prompt Towercab sent, every message, and every tool
-call with what the tool answered. It looks unlike a babysitter's chat (a banner says whose it is) and is read-only.
+call with what the tool answered. It looks unlike a delegator's chat (a banner says whose it is) and is read-only.
 - Tool answers are kept up to 4000 characters.
 - Verified by `tests/chat.test.ts`: "chat: a sub-agent's tool calls keep what they answered".
 

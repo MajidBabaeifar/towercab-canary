@@ -136,7 +136,7 @@ a { color: var(--accent); }
 .tool-arg { font-family: ui-monospace, monospace; }
 .tool-out { border-left: 2px solid var(--ok); max-height: 260px; overflow: auto; }
 
-/* A sub-agent's chat looks unlike the babysitter's. */
+/* A sub-agent's chat looks unlike the delegator's. */
 .head.sub { border-top: 3px solid var(--warn); }
 .sub-banner { background: color-mix(in srgb, var(--warn) 16%, transparent); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
 .thread.sub .viewport { background: color-mix(in srgb, var(--panel) 60%, var(--bg)); }

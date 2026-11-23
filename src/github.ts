@@ -1,4 +1,4 @@
-// DEL-18: what the babysitter can read on GitHub: a pull request with its checks and the branch's required
+// DEL-18: what the delegator can read on GitHub: a pull request with its checks and the branch's required
 // checks, and the log of a failed job. Read only; everything goes through `gh`.
 
 import { run as realRun } from "./exec.ts";

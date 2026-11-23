@@ -29,7 +29,7 @@ export interface Config {
   model: string;
   titleModel: string;
   maxRounds: number;
-  /** DEL-16: every new babysitter waits for the owner to say start. */
+  /** DEL-16: every new delegator waits for the owner to say start. */
   hold: boolean;
   fake: boolean;
 }

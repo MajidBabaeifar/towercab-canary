@@ -43,12 +43,12 @@ function App() {
         ) : view && current ? (
           <>
             <HeaderBar h={view.header} open={open} />
-            <Chat key={current} id={current} messages={view.messages} running={view.running} role={view.header.agent?.role ?? "babysitter"} />
+            <Chat key={current} id={current} messages={view.messages} running={view.running} role={view.header.agent?.role ?? "delegator"} />
           </>
         ) : (
           <div className="welcome">
             <h1>👋</h1>
-            <p>Pick a babysitter on the left. 👉 means it waits for you, 🤖 agents are working, 💤 it waits on something else, ✅ done.</p>
+            <p>Pick a delegator on the left. 👉 means it waits for you, 🤖 agents are working, 💤 it waits on something else, ✅ done.</p>
           </div>
         )}
       </main>

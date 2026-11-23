@@ -1,12 +1,13 @@
 // DEL-5, DEL-10, DEL-14: running an agent, through the Claude Agent SDK or as a scripted stand-in.
 
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { ChatTool, Role } from "./types.ts";
 
-/** A tool the babysitter can call: its handler answers in words. */
+/** A tool the delegator can call: its handler answers in words. */
 export interface OwnTool {
   name: string;
   description: string;
@@ -24,7 +25,7 @@ export interface RunSpec {
   model: string;
   /** For the verifier: the JSON schema its answer must follow. */
   schema?: Record<string, unknown>;
-  /** For the babysitter: its only tools (DEL-10). */
+  /** For the delegator: its only tools (DEL-10). */
   tools?: OwnTool[];
   /** For the fake runner: what the stand-in does. */
   fake?: { stage: string; round: number; intent: string };
@@ -78,8 +79,8 @@ export const NETWORK = [
 ];
 
 /**
- * DEL-21: a command that changes something (on GitHub, in git, on disk outside the babysitter's folder).
- * The babysitter reads freely but hands every change to a builder.
+ * DEL-21: a command that changes something (on GitHub, in git, on disk outside the delegator's folder).
+ * The delegator reads freely but hands every change to a builder.
  */
 export function isWriteCommand(cmd: string): boolean {
   const c = ` ${cmd.replace(/\s+/g, " ")} `;
@@ -95,6 +96,23 @@ export function isWriteCommand(cmd: string): boolean {
 }
 
 const inside = (cwd: string, p: unknown) => typeof p === "string" && !relative(cwd, resolve(cwd, p)).startsWith("..");
+
+/**
+ * DEL-21: the owner's GitHub login, read once from `gh` and handed to agents as GH_TOKEN, since sandboxed commands
+ * cannot reach the keyring where `gh` keeps it. Never logged or written anywhere.
+ */
+let ghToken: string | null | undefined;
+function agentEnv(): Record<string, string> {
+  if (ghToken === undefined) {
+    try {
+      ghToken = execFileSync("gh", ["auth", "token"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() || null;
+    } catch {
+      ghToken = null;
+    }
+  }
+  const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
+  return ghToken ? { ...env, GH_TOKEN: ghToken } : env;
+}
 
 /** The real thing: one Claude Agent SDK session per agent, resumed between rounds. */
 export class SdkRunner implements Runner {
@@ -129,23 +147,26 @@ export class SdkRunner implements Runner {
       options: {
         cwd: spec.cwd,
         model: spec.model,
+        env: agentEnv(),
         resume: spec.resume ?? undefined,
         systemPrompt:
-          spec.role === "babysitter" ? spec.system : { type: "preset", preset: "claude_code", append: spec.system },
-        settingSources: spec.role === "babysitter" ? [] : ["project"],
-        ...(spec.role === "babysitter"
-          ? {
-              // DEL-21: reads anything; every change is delegated.
-              tools: ["Read", "Glob", "Grep", "Bash", "WebFetch", "WebSearch"],
-              allowedTools: [...ownTools.map((t) => `mcp__bs__${t.name}`), "Read", "Glob", "Grep", "WebFetch", "WebSearch"],
-              sandbox: { enabled: true, autoAllowBashIfSandboxed: false, network: { allowedDomains: NETWORK } },
-              canUseTool: async (name: string, input: Record<string, unknown>) => {
-                if (name === "Bash" && isWriteCommand(String(input.command ?? "")))
-                  return { behavior: "deny" as const, message: "You change nothing yourself: hand it to a builder with delegate (or fix_ci, approve_gate)." };
-                return { behavior: "allow" as const, updatedInput: input };
-              },
-            }
-          : {
+          spec.role === "delegator" ? spec.system : { type: "preset", preset: "claude_code", append: spec.system },
+        settingSources: spec.role === "builder" || spec.role === "verifier" ? ["project"] : [],
+        ...(spec.role === "delegator"
+          ? // DEL-10: the delegator has only its own tools; reading is the investigator's job.
+            { tools: [], allowedTools: ownTools.map((t) => `mcp__bs__${t.name}`) }
+          : spec.role === "investigator"
+            ? {
+                // DEL-21: reads anything (files, gh, git, the web) and changes nothing.
+                tools: ["Read", "Glob", "Grep", "Bash", "WebFetch", "WebSearch"],
+                sandbox: { enabled: true, autoAllowBashIfSandboxed: false, network: { allowedDomains: NETWORK } },
+                canUseTool: async (name: string, input: Record<string, unknown>) => {
+                  if (name === "Bash" && isWriteCommand(String(input.command ?? "")))
+                    return { behavior: "deny" as const, message: "You only read. Report what should change; a builder makes changes." };
+                  return { behavior: "allow" as const, updatedInput: input };
+                },
+              }
+            : {
               tools: builder
                 ? ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "TodoWrite"]
                 : ["Read", "Glob", "Grep", "Bash"],
@@ -193,7 +214,7 @@ export class SdkRunner implements Runner {
 
 /**
  * DEL-14: a scripted stand-in. The builder writes a file for its stage; the verifier asks for changes in
- * round 1 and passes from round 2 (unless `verdicts` says otherwise); the babysitter acts on plain words.
+ * round 1 and passes from round 2 (unless `verdicts` says otherwise); the delegator acts on plain words.
  */
 export class FakeRunner implements Runner {
   calls: RunSpec[] = [];
@@ -236,6 +257,12 @@ export class FakeRunner implements Runner {
       onMessage(`I wrote ${file}${f.round > 1 ? ", with the verifier's findings fixed" : ""}. The checks pass.`, []);
       return { session, text: `Wrote ${file}.`, structured: undefined, cost: 0 };
     }
+    if (spec.role === "investigator") {
+      call("Bash", { command: "gh pr view 16 --json statusCheckRollup" }, '{"statusCheckRollup":[]}', "Let me look.");
+      const answer = `Looked into it: ${spec.prompt.split("\n")[0]}. Nothing is broken.`;
+      onMessage(answer, []);
+      return { session, text: answer, structured: undefined, cost: 0 };
+    }
     if (spec.role === "verifier") {
       const verdict = this.verdicts(f.stage, f.round);
       const out = {
@@ -249,13 +276,14 @@ export class FakeRunner implements Runner {
       onMessage(verdict === "pass" ? `It matches the intent. ${out.report}` : `Not yet: ${out.findings}`, []);
       return { session, text: JSON.stringify(out), structured: out, cost: 0 };
     }
-    // The babysitter: "start", "approve", "change …" or anything else for the status.
+    // The delegator: "start", "approve", "change …" or anything else for the status.
     const say = spec.prompt.split("\n")[0] ?? "";
     const t = (n: string) => spec.tools?.find((x) => x.name === n);
     let text: string;
     const del = /^delegate (\S+?):?\s+(.+)$/i.exec(say);
     const mt = /^merge task (\d+)/i.exec(say);
-    if (del && t("delegate")) text = await t("delegate")!.handler({ repo: del[1]!, task: del[2]! });
+    if (/^(investigate|look|why|what|check)\b/i.test(say) && t("investigate")) text = await t("investigate")!.handler({ question: say });
+    else if (del && t("delegate")) text = await t("delegate")!.handler({ repo: del[1]!, task: del[2]! });
     else if (mt && t("merge_task")) text = await t("merge_task")!.handler({ task: mt[1]! });
     else if (/^fix\b/i.test(say) && t("fix_ci")) text = await t("fix_ci")!.handler({ pr: say.split(/\s+/)[1] ?? "", problem: say });
     else if (/^(start|take over|go ahead|begin)\b/i.test(say) && t("start")) text = await t("start")!.handler({});

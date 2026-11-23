@@ -13,12 +13,12 @@ test("first sync records existing intents without starting them", async () => {
   const w = world();
   w.intents.merge("intents/old.md", intentText());
   await w.factory.syncIntents();
-  expect(w.db.babysitters()).toHaveLength(0);
+  expect(w.db.delegators()).toHaveLength(0);
   w.intents.merge("intents/new.md", intentText());
   w.intents.fetch();
   await w.factory.syncIntents();
-  expect(w.db.babysitters().map((b) => b.id)).toEqual(["new"]);
+  expect(w.db.delegators().map((b) => b.id)).toEqual(["new"]);
   // Each intent starts once, ever.
   await w.factory.syncIntents();
-  expect(w.db.babysitters()).toHaveLength(1);
+  expect(w.db.delegators()).toHaveLength(1);
 });

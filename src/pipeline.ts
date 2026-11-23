@@ -1,4 +1,4 @@
-// DEL-2..12: the babysitters. Each walks one intent from spec to production, starting a builder and a
+// DEL-2..12: the delegators. Each walks one intent from spec to production, starting a builder and a
 // verifier at each work stage and stopping at the gates its autonomy leaves to the owner.
 
 import { mkdirSync } from "node:fs";
@@ -13,7 +13,7 @@ import { type GitHubReader, parsePrUrl } from "./github.ts";
 import { intentId } from "./mapper.ts";
 import {
   type Agent,
-  type Babysitter,
+  type Delegator,
   type MessageRef,
   type Task,
   GATE_OF,
@@ -52,22 +52,26 @@ folder, a git worktree of the repo on its own branch: leave file changes here; T
 pull request. When the task is a GitHub setting (a ruleset, branch protection, a label), make it with \`gh\`
 and say exactly what you changed. A verifier checks your work and may send findings back; fix them all.`;
 
-const BABYSITTER_SYSTEM = `You are a babysitter in Towercab, the owner's software factory. You walk one intent to
+const DELEGATOR_SYSTEM = `You are a delegator in Towercab, the owner's software factory. You walk one intent to
 production: spec, plan, build and merge request, deploy, watch. You talk with the owner: tell them where things
 stand in a few plain sentences, answer their questions, and act on their decisions with your tools.
 
-You may read anything you need: files anywhere (Read, Glob, Grep), GitHub through \`gh\` in Bash (pull requests,
-checks, logs, workflows, rulesets, settings), git, and the web. Towercab's clones of the configured repos are under
-REPOS. github_pr and github_log summarise a pull request's checks and a failed job's log. Look before you answer;
-never guess.
+You do no work yourself and read nothing yourself. To find something out (a pull request's checks, a CI log, a
+workflow, a ruleset, code, the web), ask the investigator with investigate: a full question, with what you already
+know. It reads anything and changes nothing, and it remembers earlier questions on this intent. Never guess; ask it.
 
-You change nothing yourself: commands that change things are refused. You delegate. The intent's own stages go
-through start, approve_gate and request_changes; a pull request's CI through fix_ci; anything else, in any
-configured repo (a workflow, a fix on main, a GitHub setting such as a ruleset, which the builder changes with
-\`gh\`), through delegate, with a complete brief of what to do and why. A delegated task opens its own pull request
-when it changes files; merge_task merges it when the owner says so. Only start, approve, request changes, fix CI,
-delegate or merge when the owner clearly asks for it, and say first what you will hand over.
-Each message from the owner ends with the current state; trust it over your memory.`;
+To change something you delegate. The intent's own stages go through start, approve_gate and request_changes; a
+pull request's CI through fix_ci; anything else, in any configured repo (a workflow, a fix on main, a GitHub setting
+such as a ruleset, which the builder changes with \`gh\`), through delegate, with a complete brief of what to do and
+why. A delegated task opens its own pull request when it changes files; merge_task merges it when the owner says
+so. Only start, approve, request changes, fix CI, delegate or merge when the owner clearly asks for it, and say
+first what you will hand over. Each message from the owner ends with the current state; trust it over your memory.`;
+
+const INVESTIGATOR_SYSTEM = `You are the investigator in Towercab. The delegator of one intent asks you questions; you
+find the answers and report them plainly, with the evidence (commands, links, file lines) so the owner can check.
+You may read anything: files anywhere, GitHub through \`gh\` (pull requests, checks, logs, workflows, rulesets,
+settings), git and the web. Towercab's clones of the configured repos are under REPOS. You change nothing: commands
+that change things are refused. When something should change, say exactly what and where, so a builder can do it.`;
 
 function stagePrompt(stage: WorkStage, intent: Intent, id: string): string {
   const what = {
@@ -88,7 +92,7 @@ export interface FactoryDeps {
   forge: Forge;
   runner: Runner;
   intents: IntentSource;
-  /** DEL-18: what the babysitter reads on GitHub. */
+  /** DEL-18: what the delegator reads on GitHub. */
   github?: GitHubReader;
   now?: () => number;
   log?: (line: string) => void;
@@ -99,6 +103,8 @@ export class Factory {
   /** Short titles are made one at a time. */
   naming: Promise<void> = Promise.resolve();
   private chats = new Locks();
+  /** One question at a time per investigator. */
+  private asks = new Locks();
   private lastSync = 0;
   private ticking = false;
   private now: () => number;
@@ -111,7 +117,7 @@ export class Factory {
     this.log = d.log ?? (() => {});
   }
 
-  private repoOf(b: Babysitter): RepoConfig {
+  private repoOf(b: Delegator): RepoConfig {
     const r = this.d.cfg.repos.find((x) => x.name === b.repo);
     if (!r) throw new Error(`The repo "${b.repo}" is not in the config.`);
     return r;
@@ -122,7 +128,7 @@ export class Factory {
     while (this.running.size) await Promise.all([...this.running.values()]);
   }
 
-  /** One pass: read new intents, then move every babysitter that can move. */
+  /** One pass: read new intents, then move every delegator that can move. */
   async tick(): Promise<void> {
     if (this.ticking) return;
     this.ticking = true;
@@ -131,13 +137,13 @@ export class Factory {
         this.lastSync = this.now();
         await this.syncIntents().catch((e: Error) => this.log(`intents: ${e.message}`));
       }
-      for (const b of this.d.db.babysitters()) this.step(b);
+      for (const b of this.d.db.delegators()) this.step(b);
     } finally {
       this.ticking = false;
     }
   }
 
-  /** DEL-2: every intent merged on main gets one babysitter, once. */
+  /** DEL-2: every intent merged on main gets one delegator, once. */
   async syncIntents(): Promise<void> {
     const { db, cfg, intents } = this.d;
     const paths = await intents.sync();
@@ -152,14 +158,14 @@ export class Factory {
     db.setMeta("synced", String(this.now()));
   }
 
-  create(intent: Intent): Babysitter {
+  create(intent: Intent): Delegator {
     const base = intentId(intent.path).replace(/[^\w-]/g, "-").slice(0, 60);
     let id = base;
-    for (let n = 2; this.d.db.babysitter(id); n++) id = `${base}-${n}`;
+    for (let n = 2; this.d.db.delegator(id); n++) id = `${base}-${n}`;
     const now = this.now();
     const im = intent.imported;
     const held = Boolean(this.d.cfg.hold || (im && im.stage !== "intent" && im.stage !== "done"));
-    const b: Babysitter = {
+    const b: Delegator = {
       id,
       intent_path: intent.path,
       repo: intent.repo,
@@ -185,7 +191,7 @@ export class Factory {
     if (im?.stage === "done") Object.assign(b, { status: "done", next: im.closed ? "Dropped" : "Nothing left to do", held: 0 });
     else if (im?.waiting) Object.assign(b, { status: "owner", gate: im.atGate ? "waiting" : "none", next: `The earlier Towercab asked you to: ${im.waiting}` });
     else if (held) Object.assign(b, { status: "waiting", next: im?.parked ? `Parked (priority ${im.priority}). Tell me to start it` : "Say start and I'll take it from here" });
-    this.d.db.insertBabysitter(b);
+    this.d.db.insertDelegator(b);
     const where = b.stage === "intent" ? "" : ` It was already at the ${STAGE_LABEL[b.stage].toLowerCase()} in the earlier Towercab.`;
     const prs = Object.entries(b.prs).map(([st, p]) => ({ kind: "pr" as const, id: p.url, label: `${STAGE_LABEL[st as WorkStage]} #${p.num}` }));
     this.say(b.id, `I picked up "${intent.title}" for ${intent.repo} at autonomy a${intent.autonomy}. ${this.stopsText(intent.autonomy)}${where}`, null, "Intent");
@@ -203,7 +209,7 @@ export class Factory {
     if (!r.shortTitle) return;
     this.naming = this.naming
       .then(() => r.shortTitle!(title, this.d.cfg.titleModel))
-      .then((short) => this.d.db.updateBabysitter(id, { short }, this.d.db.babysitter(id)?.updated))
+      .then((short) => this.d.db.updateDelegator(id, { short }, this.d.db.delegator(id)?.updated))
       .catch(() => {});
   }
 
@@ -211,13 +217,13 @@ export class Factory {
     return a >= 4 ? "I won't stop at any gate unless the verifier objects." : `I'll stop for you at gate ${a} (${["", "the spec", "the plan", "the merge request"][a]}).`;
   }
 
-  /** CHAT-8: the chapter a babysitter's message falls in: its stage when it was written. */
+  /** CHAT-8: the chapter a delegator's message falls in: its stage when it was written. */
   private chapterOf(id: string): string {
-    const b = this.d.db.babysitter(id);
+    const b = this.d.db.delegator(id);
     return b ? STAGE_LABEL[b.stage === "rollback" ? "watch" : b.stage] : "Intent";
   }
 
-  /** A message from the babysitter, written by Towercab itself; it may point at an agent or a pull request. */
+  /** A message from the delegator, written by Towercab itself; it may point at an agent or a pull request. */
   private say(id: string, text: string, ref: MessageRef | null = null, chapter?: string) {
     this.d.db.addMessage(id, "assistant", text, [], this.now(), { chapter: chapter ?? this.chapterOf(id), ref });
   }
@@ -234,15 +240,15 @@ export class Factory {
 
   private fail(id: string, e: Error) {
     this.log(`${id}: ${e.message}`);
-    this.d.db.updateBabysitter(id, { status: "owner", note: e.message, next: "Something went wrong: tell me to retry" }, this.now());
+    this.d.db.updateDelegator(id, { status: "owner", note: e.message, next: "Something went wrong: tell me to retry" }, this.now());
     this.say(id, `Something went wrong: ${e.message}\n\nTell me to retry when it's fixed.`);
     for (const a of this.d.db.agents(id)) if (a.status === "running") this.d.db.updateAgent(a.id, { status: "failed" });
   }
 
-  private step(b: Babysitter) {
+  private step(b: Delegator) {
     if (b.note || b.held || this.running.has(b.id)) return;
     if (b.stage === "intent") {
-      this.d.db.updateBabysitter(b.id, { stage: "spec" }, this.now());
+      this.d.db.updateDelegator(b.id, { stage: "spec" }, this.now());
       this.spawn(b.id, () => this.work(b.id, "spec"));
     } else if ((WORK_STAGES as readonly string[]).includes(b.stage)) {
       const s = b.stage as WorkStage;
@@ -252,19 +258,19 @@ export class Factory {
     else if (b.stage === "watch" && (b.watch_next ?? 0) <= this.now()) this.spawn(b.id, () => this.watch(b.id));
   }
 
-  private agentFor(b: Babysitter, role: Role, stage: WorkStage | `task-${number}`): Agent {
+  private agentFor(b: Delegator, role: Role, stage: WorkStage | `task-${number}` | "investigate"): Agent {
     const db = this.d.db;
     const found = db.agentFor(b.id, role, stage);
     if (found) return found;
-    const a: Agent = { id: `${b.id}/${stage}/${role}`, babysitter: b.id, role, stage, round: 0, status: "idle", session: null, created: this.now() };
+    const a: Agent = { id: `${b.id}/${stage}/${role}`, delegator: b.id, role, stage, round: 0, status: "idle", session: null, created: this.now() };
     db.insertAgent(a);
     return a;
   }
 
   /** Runs one agent turn, its prompt and answers kept in its own chat. */
-  private async turn(a: Agent, round: number, spec: Omit<RunSpec, "role" | "resume" | "model">) {
+  private async turn(a: Agent, round: number, spec: Omit<RunSpec, "role" | "resume" | "model">, chapterName?: string) {
     const db = this.d.db;
-    const chapter = `Round ${round}`;
+    const chapter = chapterName ?? `Round ${round}`;
     db.updateAgent(a.id, { status: "running" });
     db.addMessage(a.id, "user", spec.prompt, [], this.now(), { chapter });
     const res = await this.d.runner.run(
@@ -279,13 +285,13 @@ export class Factory {
   /** DEL-5..7: builder and verifier rounds, one pull request, then the gate. */
   private async work(id: string, stage: WorkStage): Promise<void> {
     const { db, cfg, forge, intents } = this.d;
-    let b = db.babysitter(id)!;
+    let b = db.delegator(id)!;
     const r = this.repoOf(b);
     const intent = await intents.read(b.intent_path);
     if (!intent) throw new Error(`The intent file ${b.intent_path} is gone from the intents repo.`);
     const branch = `tc/${b.id}-${stage}`;
     const feedback = b.feedback;
-    db.updateBabysitter(id, { status: "working", feedback: null, next: `The builder writes the ${WORD[stage]}` }, this.now());
+    db.updateDelegator(id, { status: "working", feedback: null, next: `The builder writes the ${WORD[stage]}` }, this.now());
     if (!feedback) this.say(id, `Starting the ${STAGE_LABEL[stage].toLowerCase()}: a builder writes it and a verifier checks it, up to ${cfg.maxRounds} rounds, before you see it.`);
     const wt = await forge.worktree(r, branch);
     const builder = this.agentFor(b, "builder", stage);
@@ -297,7 +303,7 @@ export class Factory {
     for (round = 1; round <= cfg.maxRounds; round++) {
       db.updateAgent(builder.id, { round });
       db.updateAgent(verifier.id, { round });
-      db.updateBabysitter(id, { next: round === 1 ? `The builder writes the ${WORD[stage]}` : `Round ${round}: the builder fixes the verifier's findings` }, this.now());
+      db.updateDelegator(id, { next: round === 1 ? `The builder writes the ${WORD[stage]}` : `Round ${round}: the builder fixes the verifier's findings` }, this.now());
       const fake = { stage, round, intent: b.id };
       const prompt =
         round === 1 && !db.agent(builder.id)?.session
@@ -313,7 +319,7 @@ export class Factory {
       await this.turn(builder, round, { cwd: wt, system: BUILDER_SYSTEM, prompt, fake });
       if (!(await forge.commit(r, wt, `${stage}: ${b.title} (round ${round})`)))
         throw new Error(`The ${stage} builder changed nothing.`);
-      db.updateBabysitter(id, { next: `Round ${round}: the verifier checks the ${WORD[stage]}` }, this.now());
+      db.updateDelegator(id, { next: `Round ${round}: the verifier checks the ${WORD[stage]}` }, this.now());
       const res = await this.turn(verifier, round, {
         cwd: wt,
         system: VERIFIER_SYSTEM.replace("BASE", forge.base(r)),
@@ -333,12 +339,12 @@ export class Factory {
       if (verdict === "pass") break;
     }
     round = Math.min(round, cfg.maxRounds);
-    b = db.babysitter(id)!;
+    b = db.delegator(id)!;
     const title = `${STAGE_LABEL[stage]}: ${b.title}`;
     const pr = await forge.publish(r, wt, branch, title, `${intent.title}\n\nIntent: \`${b.intent_path}\`\n\nOpened by Towercab.`, b.prs[stage] ?? null);
     await forge.comment(r, pr, `**Verifier report** (${round} round${round > 1 ? "s" : ""}, verdict: **${verdict}**)\n\n${report}`);
     const prs = { ...b.prs, [stage]: { num: pr.num, url: pr.url, verdict, rounds: round } };
-    db.updateBabysitter(id, { prs }, this.now());
+    db.updateDelegator(id, { prs }, this.now());
     const prRef: MessageRef = { kind: "pr", id: pr.url, label: `${STAGE_LABEL[stage]} #${pr.num}` };
     this.say(id, `${b.prs[stage] ? "Updated" : "Opened"} the ${WORD[stage]} pull request, with the verifier's report on it.`, prRef);
     const gate = GATE_OF[stage];
@@ -346,7 +352,7 @@ export class Factory {
       this.say(id, `The ${WORD[stage]} passed the verifier after ${round} round${round > 1 ? "s" : ""}. At a${b.autonomy} gate ${gate} is mine, so I'm merging it.`);
       return this.pass(id, stage);
     }
-    db.updateBabysitter(id, { gate: "waiting", status: "owner", next: `Approve the ${WORD[stage]} PR, or tell me what to change` }, this.now());
+    db.updateDelegator(id, { gate: "waiting", status: "owner", next: `Approve the ${WORD[stage]} PR, or tell me what to change` }, this.now());
     this.say(
       id,
       verdict === "pass"
@@ -358,14 +364,14 @@ export class Factory {
   /** DEL-8: the gate passes: merge, and on to the next stage. */
   private async pass(id: string, stage: WorkStage): Promise<void> {
     const { db, forge } = this.d;
-    const b = db.babysitter(id)!;
+    const b = db.delegator(id)!;
     const pr = b.prs[stage];
     if (!pr) throw new Error(`There is no ${stage} pull request to merge.`);
-    db.updateBabysitter(id, { status: "working", next: `Merging the ${WORD[stage]}` }, this.now());
+    db.updateDelegator(id, { status: "working", next: `Merging the ${WORD[stage]}` }, this.now());
     await forge.merge(this.repoOf(b), pr, `tc/${b.id}-${stage}`, `${STAGE_LABEL[stage]}: ${b.title}`);
-    for (const a of db.agents(id)) if (a.stage === stage && a.role !== "babysitter") db.updateAgent(a.id, { status: "finished" });
+    for (const a of db.agents(id)) if (a.stage === stage && a.role !== "delegator") db.updateAgent(a.id, { status: "finished" });
     const next = NEXT_OF[stage];
-    db.updateBabysitter(id, { stage: next, gate: "none", status: next === "deploy" ? "waiting" : "working", next: next === "deploy" ? "Deploying" : `Starting the ${next}` }, this.now());
+    db.updateDelegator(id, { stage: next, gate: "none", status: next === "deploy" ? "waiting" : "working", next: next === "deploy" ? "Deploying" : `Starting the ${next}` }, this.now());
     this.say(id, `Merged the ${WORD[stage]}.`, { kind: "pr", id: pr.url, label: `${STAGE_LABEL[stage]} #${pr.num}` }, STAGE_LABEL[stage]);
     if (next === "deploy") return this.deploy(id);
     return this.work(id, next as WorkStage);
@@ -374,36 +380,36 @@ export class Factory {
   /** DEL-9: deploy runs by itself; the merge deploys when no command is set. */
   private async deploy(id: string): Promise<void> {
     const { db, forge } = this.d;
-    const b = db.babysitter(id)!;
+    const b = db.delegator(id)!;
     const r = this.repoOf(b);
-    db.updateBabysitter(id, { status: "waiting", next: "Deploying" }, this.now());
+    db.updateDelegator(id, { status: "waiting", next: "Deploying" }, this.now());
     if (r.deploy) {
       const dir = await forge.clone(r);
       const res = await sh(r.deploy, dir);
       if (!res.ok) throw new Error(`The deploy command failed: ${tail(res.err || res.out)}`);
     }
     if (!r.watch) {
-      db.updateBabysitter(id, { stage: "done", status: "done", next: "Nothing left to do" }, this.now());
+      db.updateDelegator(id, { stage: "done", status: "done", next: "Nothing left to do" }, this.now());
       this.say(id, `Deployed. This repo has no watch command, so there was nothing to watch: done.`);
       return;
     }
     const mins = r.watchMinutes ?? 10;
-    db.updateBabysitter(id, { stage: "watch", status: "waiting", watch_until: this.now() + mins * 60_000, watch_next: this.now(), next: `Watching for ${mins} minutes` }, this.now());
+    db.updateDelegator(id, { stage: "watch", status: "waiting", watch_until: this.now() + mins * 60_000, watch_next: this.now(), next: `Watching for ${mins} minutes` }, this.now());
     this.say(id, `Deployed. Watching it for ${mins} minutes.`);
   }
 
   /** DEL-9: one watch check; a failure rolls back and hands the decision to the owner. */
   private async watch(id: string): Promise<void> {
     const { db, forge } = this.d;
-    const b = db.babysitter(id)!;
+    const b = db.delegator(id)!;
     const r = this.repoOf(b);
     const dir = await forge.clone(r);
     const res = await sh(r.watch!, dir, 5 * 60_000);
     if (res.ok) {
       if (this.now() >= (b.watch_until ?? 0)) {
-        db.updateBabysitter(id, { stage: "done", status: "done", next: "Nothing left to do" }, this.now());
+        db.updateDelegator(id, { stage: "done", status: "done", next: "Nothing left to do" }, this.now());
         this.say(id, `It stayed healthy through the watch. Done.`);
-      } else db.updateBabysitter(id, { watch_next: this.now() + (r.watchEverySeconds ?? 60) * 1000 }, this.now());
+      } else db.updateDelegator(id, { watch_next: this.now() + (r.watchEverySeconds ?? 60) * 1000 }, this.now());
       return;
     }
     let rolled = "No rollback command is set for this repo, so nothing was rolled back.";
@@ -411,13 +417,13 @@ export class Factory {
       const rb = await sh(r.rollback, dir);
       rolled = rb.ok ? "I rolled it back." : `The rollback failed too: ${tail(rb.err || rb.out)}`;
     }
-    db.updateBabysitter(id, { stage: "rollback", status: "owner", next: "Decide what happens next" }, this.now());
+    db.updateDelegator(id, { stage: "rollback", status: "owner", next: "Decide what happens next" }, this.now());
     this.say(id, `The watch failed: ${tail(res.err || res.out)}\n\n${rolled} What should happen next?`);
   }
 
   // ---- The owner's side (DEL-8, DEL-10) ----
 
-  statusText(b: Babysitter): string {
+  statusText(b: Delegator): string {
     const prs = Object.entries(b.prs)
       .map(([s, p]) => `${s}: ${p.url}${p.verdict ? ` (verifier ${p.verdict} after ${p.rounds} rounds)` : ""}`)
       .join("; ");
@@ -433,9 +439,9 @@ export class Factory {
       .join("\n");
   }
 
-  /** DEL-18: a pull request of this intent on GitHub (or the local page), for the babysitter. */
+  /** DEL-18: a pull request of this intent on GitHub (or the local page), for the delegator. */
   async readPr(id: string, which: string): Promise<string> {
-    const b = this.d.db.babysitter(id);
+    const b = this.d.db.delegator(id);
     if (!b) return "No such intent.";
     const urls = which.startsWith("http")
       ? [which]
@@ -457,25 +463,25 @@ export class Factory {
 
   /** DEL-19: the owner asks for a pull request's CI to be fixed: a builder works on that pull request's branch. */
   fixCi(id: string, which: string, problem: string): string {
-    const b = this.d.db.babysitter(id);
+    const b = this.d.db.delegator(id);
     if (!b) return "No such intent.";
     const entry = Object.entries(b.prs).find(([st, p]) => st === which || p.url === which || STAGE_LABEL[st as WorkStage].toLowerCase().startsWith(which.toLowerCase()));
     if (!entry) return `There is no ${which} pull request to fix.`;
-    const [stage, pr] = entry as [WorkStage, NonNullable<Babysitter["prs"][WorkStage]>];
+    const [stage, pr] = entry as [WorkStage, NonNullable<Delegator["prs"][WorkStage]>];
     const ref = parsePrUrl(pr.url);
     const r = ref
       ? this.d.cfg.repos.find((x) => x.github?.toLowerCase() === ref.repo.toLowerCase())
       : this.d.cfg.repos.find((x) => pr.url.startsWith(`/pr/${encodeURIComponent(x.name)}/`));
     if (!r) return `${ref?.repo ?? pr.url} is not a repo in the config, so no builder can work on it.`;
     if (this.running.has(id)) return "Agents are already working on this intent; ask again when they're done.";
-    this.d.db.updateBabysitter(id, { status: "working", next: `A builder fixes the ${WORD[stage]} pull request's CI` }, this.now());
+    this.d.db.updateDelegator(id, { status: "working", next: `A builder fixes the ${WORD[stage]} pull request's CI` }, this.now());
     this.spawn(id, async () => {
       const { db, forge } = this.d;
       const branch = ref
         ? ((await this.d.github?.head(pr.url)) ?? `tc/${id}-${stage}`)
         : (forge.localPr(r.name, pr.num)?.branch ?? `tc/${id}-${stage}`);
       const checks = await this.readPr(id, pr.url);
-      const builder = this.agentFor(db.babysitter(id)!, "builder", stage);
+      const builder = this.agentFor(db.delegator(id)!, "builder", stage);
       const round = (db.agent(builder.id)?.round ?? 0) + 1;
       db.updateAgent(builder.id, { round });
       this.say(id, `A builder is fixing the ${WORD[stage]} pull request's CI on its own branch.`, { kind: "agent", id: builder.id, label: `Builder · ${STAGE_LABEL[stage]} · CI fix` });
@@ -492,8 +498,8 @@ export class Factory {
         await forge.publish(r, wt, branch, `${STAGE_LABEL[stage]}: ${b.title}`, "", pr);
         this.say(id, `Pushed a CI fix to the ${WORD[stage]} pull request; its checks run again now.\n\n${firstLine(last)}`, { kind: "pr", id: pr.url, label: `${STAGE_LABEL[stage]} #${pr.num}` });
       } else this.say(id, `The builder changed nothing on the branch. What it found:\n\n${last}`, { kind: "agent", id: builder.id, label: `Builder · ${STAGE_LABEL[stage]} · CI fix` });
-      const now = db.babysitter(id)!;
-      db.updateBabysitter(id, { status: now.gate === "waiting" ? "owner" : now.held ? "waiting" : "working", next: now.gate === "waiting" ? `Approve the ${WORD[stage]} PR, or tell me what to change` : now.next }, this.now());
+      const now = db.delegator(id)!;
+      db.updateDelegator(id, { status: now.gate === "waiting" ? "owner" : now.held ? "waiting" : "working", next: now.gate === "waiting" ? `Approve the ${WORD[stage]} PR, or tell me what to change` : now.next }, this.now());
     });
     return `A builder is on it: it works on the ${WORD[stage]} pull request's branch and pushes the fix there.`;
   }
@@ -504,13 +510,13 @@ export class Factory {
   }
 
   private setTask(id: string, n: number, patch: Partial<Task>) {
-    const b = this.d.db.babysitter(id)!;
-    this.d.db.updateBabysitter(id, { tasks: b.tasks.map((t) => (t.n === n ? { ...t, ...patch } : t)) }, this.now());
+    const b = this.d.db.delegator(id)!;
+    this.d.db.updateDelegator(id, { tasks: b.tasks.map((t) => (t.n === n ? { ...t, ...patch } : t)) }, this.now());
   }
 
-  /** DEL-20: the babysitter hands side work to a builder and a verifier, in its own branch and pull request. */
+  /** DEL-20: the delegator hands side work to a builder and a verifier, in its own branch and pull request. */
   delegate(id: string, repoName: string, text: string): string {
-    const b = this.d.db.babysitter(id);
+    const b = this.d.db.delegator(id);
     if (!b) return "No such intent.";
     const r = this.repoNamed(repoName);
     if (!r) return `"${repoName}" is not a repo in the config (${this.d.cfg.repos.map((x) => x.name).join(", ")}).`;
@@ -519,14 +525,14 @@ export class Factory {
     const n = b.tasks.length + 1;
     const title = firstLine(text).replace(/[.:]$/, "").slice(0, 72);
     const task: Task = { n, repo: r.name, title, text, branch: `tc/${id}-task${n}`, pr: null, status: "working" };
-    this.d.db.updateBabysitter(id, { tasks: [...b.tasks, task], status: "working", next: `Task ${n}: a builder works in ${r.name}` }, this.now());
+    this.d.db.updateDelegator(id, { tasks: [...b.tasks, task], status: "working", next: `Task ${n}: a builder works in ${r.name}` }, this.now());
     this.spawn(id, () => this.runTask(id, n));
     return `Task ${n} handed to a builder in ${r.name}: ${title}. A verifier checks it before you see it.`;
   }
 
   private async runTask(id: string, n: number): Promise<void> {
     const { db, cfg, forge } = this.d;
-    const b = db.babysitter(id)!;
+    const b = db.delegator(id)!;
     const t = b.tasks.find((x) => x.n === n)!;
     const r = this.repoNamed(t.repo)!;
     const key = `task-${n}` as const;
@@ -586,16 +592,16 @@ export class Factory {
 
   /** After side work: back to what the intent itself waits on. */
   private settleStatus(id: string) {
-    const b = this.d.db.babysitter(id)!;
+    const b = this.d.db.delegator(id)!;
     const waitingTask = b.tasks.some((t) => t.status === "waiting");
     const status = b.gate === "waiting" || waitingTask ? "owner" : b.held ? "waiting" : b.status === "working" && !this.running.has(id) ? "waiting" : b.status;
     const next = b.gate === "waiting" ? `Approve the ${b.stage}, or tell me what to change` : waitingTask ? "Merge the task's pull request, or tell me what to change" : b.next;
-    this.d.db.updateBabysitter(id, { status, next }, this.now());
+    this.d.db.updateDelegator(id, { status, next }, this.now());
   }
 
   /** DEL-20: the owner merges a delegated task's pull request. */
   mergeTask(id: string, n: number): string {
-    const b = this.d.db.babysitter(id);
+    const b = this.d.db.delegator(id);
     const t = b?.tasks.find((x) => x.n === n);
     if (!b || !t) return `There is no task ${n}.`;
     if (t.status !== "waiting" || !t.pr) return `Task ${n} has no pull request waiting to merge.`;
@@ -610,68 +616,102 @@ export class Factory {
     return `Merging task ${n}.`;
   }
 
-  /** DEL-16: the owner lets a held babysitter go on. */
+  private reposText(): string {
+    return `${join(this.d.cfg.dataDir, "repos")} (${this.d.cfg.repos.map((r) => `${r.name} = ${r.github ?? r.path}`).join(", ")})`;
+  }
+
+  /** DEL-21: the delegator asks the read-only investigator; its answer comes back as the tool's result. */
+  async investigate(id: string, question: string): Promise<string> {
+    const { db } = this.d;
+    const b = db.delegator(id);
+    if (!b) return "No such intent.";
+    if (!question.trim()) return "Ask a question.";
+    return this.asks.with(id, async () => {
+      const inv = this.agentFor(db.delegator(id)!, "investigator", "investigate");
+      const n = (db.agent(inv.id)?.round ?? 0) + 1;
+      db.updateAgent(inv.id, { round: n });
+      this.say(id, `Asked the investigator: ${firstLine(question)}`, { kind: "agent", id: inv.id, label: `Investigator · question ${n}` });
+      try {
+        const res = await this.turn(
+          inv,
+          n,
+          {
+            cwd: scratch(this.d.cfg.dataDir, id),
+            system: INVESTIGATOR_SYSTEM.replace("REPOS", this.reposText()),
+            prompt: `${question}\n\n<intent>\n${this.statusText(db.delegator(id)!)}\n</intent>`,
+            fake: { stage: "investigate", round: n, intent: id },
+          },
+          `Question ${n}`,
+        );
+        return res.text || "The investigator gave no answer.";
+      } catch (e) {
+        db.updateAgent(inv.id, { status: "failed" });
+        return `The investigator stopped: ${(e as Error).message}`;
+      }
+    });
+  }
+
+  /** DEL-16: the owner lets a held delegator go on. */
   start(id: string): string {
-    const b = this.d.db.babysitter(id);
+    const b = this.d.db.delegator(id);
     if (!b) return "No such intent.";
     if (!b.held) return "It isn't held; it's already going.";
     if (b.gate === "waiting") {
-      this.d.db.updateBabysitter(id, { held: 0 }, this.now());
+      this.d.db.updateDelegator(id, { held: 0 }, this.now());
       return "It's yours to approve now: it waits at the gate. Approve it, or tell me what to change.";
     }
-    this.d.db.updateBabysitter(id, { held: 0, status: "working", next: b.stage === "intent" ? "Starting the spec" : `Going on with the ${STAGE_LABEL[b.stage].toLowerCase()}` }, this.now());
+    this.d.db.updateDelegator(id, { held: 0, status: "working", next: b.stage === "intent" ? "Starting the spec" : `Going on with the ${STAGE_LABEL[b.stage].toLowerCase()}` }, this.now());
     this.say(id, "Starting.");
-    this.step(this.d.db.babysitter(id)!);
+    this.step(this.d.db.delegator(id)!);
     return "Started.";
   }
 
   approve(id: string): string {
-    const b = this.d.db.babysitter(id);
+    const b = this.d.db.delegator(id);
     if (!b) return "No such intent.";
     if (b.gate !== "waiting") return "Nothing is waiting at a gate right now.";
-    this.d.db.updateBabysitter(id, { gate: "approved", status: "working", next: "Merging", held: 0 }, this.now());
-    this.step(this.d.db.babysitter(id)!);
+    this.d.db.updateDelegator(id, { gate: "approved", status: "working", next: "Merging", held: 0 }, this.now());
+    this.step(this.d.db.delegator(id)!);
     return `Approved: merging the ${b.stage} and moving on.`;
   }
 
   requestChanges(id: string, feedback: string): string {
-    const b = this.d.db.babysitter(id);
+    const b = this.d.db.delegator(id);
     if (!b) return "No such intent.";
     if (b.gate !== "waiting") return "Nothing is waiting at a gate right now, so there is nothing to change yet.";
-    this.d.db.updateBabysitter(id, { gate: "none", feedback, status: "working", next: "The builder makes your changes" }, this.now());
-    this.step(this.d.db.babysitter(id)!);
+    this.d.db.updateDelegator(id, { gate: "none", feedback, status: "working", next: "The builder makes your changes" }, this.now());
+    this.step(this.d.db.delegator(id)!);
     return `Sent to the builder. The verifier checks it again before it comes back to you.`;
   }
 
   retry(id: string): string {
-    const b = this.d.db.babysitter(id);
+    const b = this.d.db.delegator(id);
     if (!b?.note) return "Nothing failed, so there is nothing to retry.";
-    this.d.db.updateBabysitter(id, { note: null, status: "working", next: "Trying again" }, this.now());
-    this.step(this.d.db.babysitter(id)!);
+    this.d.db.updateDelegator(id, { note: null, status: "working", next: "Trying again" }, this.now());
+    this.step(this.d.db.delegator(id)!);
     return "Trying again.";
   }
 
   close(id: string): string {
-    this.d.db.updateBabysitter(id, { status: "done", note: null, next: "Closed by you" }, this.now());
+    this.d.db.updateDelegator(id, { status: "done", note: null, next: "Closed by you" }, this.now());
     return "Closed.";
   }
 
-  /** CHAT-3: the owner writes to a babysitter; it answers through its own Claude session. */
+  /** CHAT-3: the owner writes to a delegator; it answers through its own Claude session. */
   talk(id: string, text: string): Promise<void> {
     const db = this.d.db;
     db.addMessage(id, "user", text, [], this.now(), { chapter: this.chapterOf(id) });
     return this.chats.with(id, async () => {
-      const b = db.babysitter(id);
+      const b = db.delegator(id);
       if (!b) throw new Error("No such intent.");
       const tools: OwnTool[] = [
-        { name: "get_status", description: "Where the intent stands now.", args: [], handler: async () => this.statusText(db.babysitter(id)!) },
+        { name: "get_status", description: "Where the intent stands now.", args: [], handler: async () => this.statusText(db.delegator(id)!) },
         {
-          name: "github_pr",
-          description: "Read a pull request of this intent on GitHub: state, merge state, every check, and the checks its base branch requires (spotting ones that never report). pr: spec, plan, build, a pull request URL, or empty for all.",
-          args: ["pr"],
-          handler: async (a) => this.readPr(id, a.pr ?? ""),
+          name: "investigate",
+          description: "Ask the investigator, a read-only agent that can read files, GitHub (gh), git and the web, to find something out. It answers with evidence. question: the full question, with what you already know.",
+          args: ["question"],
+          handler: async (a) => this.investigate(id, a.question ?? ""),
         },
-        { name: "github_log", description: "Read the failed steps' log of a GitHub Actions run or job, by its URL.", args: ["url"], handler: async (a) => this.d.github?.log(a.url ?? "") ?? "GitHub reading is off." },
         {
           name: "fix_ci",
           description: "The owner asks for a pull request's failing or stuck CI to be fixed: a builder works on that pull request's branch and pushes. pr: spec, plan, build or its URL; problem: what is wrong, in the owner's words plus what you read.",
@@ -695,9 +735,9 @@ export class Factory {
       try {
         const res = await this.d.runner.run(
           {
-            role: "babysitter",
+            role: "delegator",
             cwd: scratch(this.d.cfg.dataDir, id),
-            system: BABYSITTER_SYSTEM.replace("REPOS", `${join(this.d.cfg.dataDir, "repos")} (${this.d.cfg.repos.map((r) => `${r.name} = ${r.github ?? r.path}`).join(", ")})`),
+            system: DELEGATOR_SYSTEM,
             prompt: `${text}\n\n<state>\n${this.statusText(b)}\n</state>`,
             resume: b.session,
             model: this.d.cfg.model,
@@ -706,7 +746,7 @@ export class Factory {
           (t, calls) => db.addMessage(id, "assistant", t, calls, this.now(), { chapter: this.chapterOf(id) }),
           (toolId, output) => db.setToolOutput(id, toolId, output),
         );
-        db.updateBabysitter(id, { session: res.session }, this.now());
+        db.updateDelegator(id, { session: res.session }, this.now());
       } catch (e) {
         this.say(id, `I couldn't answer: ${(e as Error).message}`);
       } finally {
@@ -724,7 +764,7 @@ function safeJson(s: string): unknown {
   }
 }
 
-/** The babysitter's own folder: where its commands may write. */
+/** The delegator's own folder: where its commands may write. */
 function scratch(dataDir: string, id: string): string {
   const d = join(dataDir, "scratch", id.replace(/[^\w.-]/g, "_"));
   mkdirSync(d, { recursive: true });

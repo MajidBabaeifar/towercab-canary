@@ -12,10 +12,10 @@ test("groups by repo and status", async () => {
   expect(t.map((r) => r.repo)).toEqual(["app"]);
   expect(t[0]!.waiting).toBe(1);
   expect(t[0]!.sections.map((s) => `${s.emoji} ${s.label}`)).toEqual(["👉 Waiting on you", "✅ Done"]);
-  const weather = t[0]!.sections[0]!.babysitters[0]!;
+  const weather = t[0]!.sections[0]!.delegators[0]!;
   expect(weather).toMatchObject({ label: "Home weather", emoji: "👉" });
   expect(weather.agents.map((a) => `${a.emoji} ${a.label}`)).toEqual(["💤 Builder · Spec · r2", "💤 Verifier · Spec · r2"]);
-  expect(t[0]!.sections[1]!.babysitters[0]!.label).toBe("Faster login page");
+  expect(t[0]!.sections[1]!.delegators[0]!.label).toBe("Faster login page");
 });
 
 test("the header shows the stage track, the next step and the PRs", async () => {

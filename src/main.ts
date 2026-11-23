@@ -1,4 +1,4 @@
-// The program: babysitter [--config file] [--fake] [--port n]
+// The program: delegator [--config file] [--fake] [--port n]
 
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

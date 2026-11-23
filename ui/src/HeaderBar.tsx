@@ -13,7 +13,7 @@ export function HeaderBar({ h, open }: { h: Header; open: (id: string) => void }
     setBusy(true);
     setErr(null);
     try {
-      await post(`${agentUrl(h.babysitter)}/${what}`);
+      await post(`${agentUrl(h.delegator)}/${what}`);
     } catch (e) {
       setErr((e as Error).message);
     } finally {
@@ -21,15 +21,17 @@ export function HeaderBar({ h, open }: { h: Header; open: (id: string) => void }
     }
   };
   const pr = h.prs.find((p) => p.key === h.stage) ?? h.prs.at(-1);
-  const role = h.agent?.role === "builder" ? "Builder" : "Verifier";
+  const role = { builder: "Builder", verifier: "Verifier", investigator: "Investigator" }[h.agent?.role ?? ""] ?? "";
   return (
     <header className={`head${h.agent ? " sub" : ""}`}>
       {h.agent ? (
         <div className="sub-banner">
-          {h.agent.role === "builder" ? "🛠" : "🔎"} You are reading the <b>{role.toLowerCase()}</b> of the {h.agent.stage} stage
+          {h.agent.role === "builder" ? "🛠" : h.agent.role === "investigator" ? "🔍" : "🔎"} You are reading the{" "}
+          <b>{role.toLowerCase()}</b>
+          {h.agent.role === "investigator" ? ", who reads anything and changes nothing" : ` of ${h.agent.stage}`}
           {h.agent.status === "running" ? ", working now" : ""}. Read-only.{" "}
-          <button type="button" className="link" onClick={() => open(h.babysitter)}>
-            ← Back to the babysitter
+          <button type="button" className="link" onClick={() => open(h.delegator)}>
+            ← Back to the delegator
           </button>
         </div>
       ) : null}
@@ -41,7 +43,7 @@ export function HeaderBar({ h, open }: { h: Header; open: (id: string) => void }
           <h1>
             {h.agent ? (
               <>
-                <button type="button" className="link" onClick={() => open(h.babysitter)}>
+                <button type="button" className="link" onClick={() => open(h.delegator)}>
                   {h.short}
                 </button>{" "}
                 <span className="muted">/ {role} · {h.agent.stage} · round {h.agent.round}</span>
@@ -88,7 +90,7 @@ export function HeaderBar({ h, open }: { h: Header; open: (id: string) => void }
           </span>
         ) : null}
         {h.held && h.gate !== "waiting" && !h.agent && h.status !== "done" ? (
-          <button type="button" className="approve" disabled={busy} onClick={() => act("start")} title="Let the babysitter take it from here">
+          <button type="button" className="approve" disabled={busy} onClick={() => act("start")} title="Let the delegator take it from here">
             {busy ? "Starting…" : "Start"}
           </button>
         ) : null}

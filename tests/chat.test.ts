@@ -10,7 +10,7 @@ async function a1() {
   return w;
 }
 
-test("chat: babysitter messages fall in stage chapters, sub-agent messages in rounds", async () => {
+test("chat: delegator messages fall in stage chapters, sub-agent messages in rounds", async () => {
   const w = await a1();
   const chapters = [...new Set(w.db.messages("weather").map((m) => m.chapter))];
   expect(chapters).toEqual(["Intent", "Spec"]);
@@ -20,7 +20,7 @@ test("chat: babysitter messages fall in stage chapters, sub-agent messages in ro
   expect(items.filter((i) => i.kind === "chapter").map((i) => (i.kind === "chapter" ? i.title : ""))).toEqual(["Intent", "Spec"]);
 });
 
-test("chat: the babysitter links each builder, verifier round and pull request", async () => {
+test("chat: the delegator links each builder, verifier round and pull request", async () => {
   const w = await a1();
   const refs = w.db.messages("weather").flatMap((m) => (m.ref ? [m.ref] : []));
   expect(refs.map((r) => `${r.kind} ${r.label}`)).toEqual([
@@ -42,7 +42,7 @@ test("chat: a sub-agent's tool calls keep what they answered", async () => {
 
 test("chat: a local pull request keeps its diff and the verifier's report", async () => {
   const w = await a1();
-  const b = w.db.babysitter("weather")!;
+  const b = w.db.delegator("weather")!;
   expect(b.prs.spec?.url).toBe("/pr/app/1");
   const pr = w.factory["d"].forge.localPr("app", 1)!;
   expect(pr).toMatchObject({ state: "open", branch: "tc/weather-spec", base: "main" });

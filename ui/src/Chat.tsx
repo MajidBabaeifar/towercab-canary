@@ -1,4 +1,4 @@
-// CHAT-3, CHAT-8..10: the chat, on assistant-ui's primitives. The owner writes only to babysitters; sub-agents
+// CHAT-3, CHAT-8..10: the chat, on assistant-ui's primitives. The owner writes only to delegators; sub-agents
 // are read-only. Messages fall into chapters (a stage, or a round), and a message can link to a sub-agent's
 // chat or a pull request.
 
@@ -117,12 +117,12 @@ function Tool({ toolName, argsText, result }: ToolCallMessagePartProps) {
   );
 }
 
-/** CHAT-9: a link from the babysitter's chat to a sub-agent's chat or a pull request. */
+/** CHAT-9: a link from the delegator's chat to a sub-agent's chat or a pull request. */
 function RefCard({ r }: { r: MessageRef }) {
   if (r.kind === "agent")
     return (
       <a className="ref agent" href={`#/${encodeURIComponent(r.id)}`}>
-        <span>{r.label.startsWith("Verifier") ? "🔎" : "🛠"}</span>
+        <span>{r.label.startsWith("Verifier") ? "🔎" : r.label.startsWith("Investigator") ? "🔍" : "🛠"}</span>
         <span className="ref-label">{r.label}</span>
         <span className="ref-go">Open chat →</span>
       </a>
@@ -201,10 +201,10 @@ export function Chat({
   id: string;
   messages: Message[];
   running: boolean;
-  /** "babysitter", "builder" or "verifier". */
+  /** "delegator", "builder" or "verifier". */
   role: string;
 }) {
-  const readOnly = role !== "babysitter";
+  const readOnly = role !== "delegator";
   const items = useMemo(() => withChapters(messages), [messages]);
   const runtime = useExternalStoreRuntime<Item>({
     messages: items,
@@ -216,7 +216,7 @@ export function Chat({
       if (text) await post(`${agentUrl(id)}/message`, { text });
     },
   });
-  const who = role === "babysitter" ? "👶 Babysitter" : role === "builder" ? "🛠 Builder" : "🔎 Verifier";
+  const who = { delegator: "🧭 Delegator", builder: "🛠 Builder", verifier: "🔎 Verifier", investigator: "🔍 Investigator" }[role] ?? role;
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.Root className={`thread ${readOnly ? "sub" : "main-chat"}`}>
@@ -236,11 +236,11 @@ export function Chat({
         </ThreadPrimitive.Viewport>
         {readOnly ? (
           <p className="readonly">
-            You are reading the {role}'s own session. It is read-only: talk to its babysitter to steer it.
+            You are reading the {role}'s own session. It is read-only: talk to its delegator to steer it.
           </p>
         ) : (
           <ComposerPrimitive.Root className="composer">
-            <ComposerPrimitive.Input className="input" placeholder="Write to the babysitter… (start, approve, ask for changes, ask anything)" autoFocus />
+            <ComposerPrimitive.Input className="input" placeholder="Write to the delegator… (start, approve, ask for changes, ask anything)" autoFocus />
             <ComposerPrimitive.Send className="send">Send</ComposerPrimitive.Send>
           </ComposerPrimitive.Root>
         )}

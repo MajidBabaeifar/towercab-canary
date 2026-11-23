@@ -46,7 +46,7 @@ test("mapper: an imported intent mid-way is held at its stage with its pull requ
     earlier('a: 5\nstage: spec\nspec_pr: https://github.com/o/app/pull/38\nwaiting: "approve spec"\n', "App logs me in faster").replace("repo: herald", "repo: app"),
   );
   await w.pass(2);
-  const b = w.db.babysitter("261106-1003-faster-login")!;
+  const b = w.db.delegator("261106-1003-faster-login")!;
   expect(b).toMatchObject({ stage: "spec", status: "owner", gate: "waiting", held: 1 });
   expect(b.prs.spec?.num).toBe(38);
   // Held: no agent ran.
@@ -60,9 +60,9 @@ test("hold: a held intent waits until the owner says start", async () => {
   w.cfg.hold = true;
   w.intents.merge("intents/weather.md", "---\ntitle: Show the weather\nrepo: app\nautonomy: a1\n---\n\nWeather.\n");
   await w.pass(2);
-  expect(w.db.babysitter("weather")).toMatchObject({ stage: "intent", status: "waiting", held: 1 });
+  expect(w.db.delegator("weather")).toMatchObject({ stage: "intent", status: "waiting", held: 1 });
   expect(w.runner.calls).toHaveLength(0);
   expect(w.factory.start("weather")).toBe("Started.");
   await w.factory.settle();
-  expect(w.db.babysitter("weather")).toMatchObject({ stage: "spec", status: "owner", gate: "waiting", held: 0 });
+  expect(w.db.delegator("weather")).toMatchObject({ stage: "spec", status: "owner", gate: "waiting", held: 0 });
 });

@@ -32,7 +32,7 @@ function Chevron({ open, hidden }: { open: boolean; hidden?: boolean }) {
 export function Tree({ repos, current, open }: { repos: TreeRepo[]; current: string | null; open: (id: string) => void }) {
   const [folded, toggle] = useFolded();
   if (!repos.length)
-    return <p className="empty">No intents yet. Merge one into the intents repo and its babysitter shows up here.</p>;
+    return <p className="empty">No intents yet. Merge one into the intents repo and its delegator shows up here.</p>;
   return (
     <ul className="tree" role="tree">
       {repos.map((r) => {
@@ -55,11 +55,11 @@ export function Tree({ repos, current, open }: { repos: TreeRepo[]; current: str
                         <span className="name section">
                           {s.emoji} {s.label}
                         </span>
-                        <span className="count">{s.babysitters.length}</span>
+                        <span className="count">{s.delegators.length}</span>
                       </button>
                       {folded(sk) ? null : (
                         <ul role="group">
-                          {s.babysitters.map((b) => {
+                          {s.delegators.map((b) => {
                             const bk = `b:${b.id}`;
                             const kids = b.agents.length > 0;
                             return (

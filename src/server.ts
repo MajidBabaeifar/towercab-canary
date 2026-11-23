@@ -36,7 +36,7 @@ export function serve(d: { db: Db; factory: Factory; forge?: Forge; port: number
       if (p === "/api/events") {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
         res.write(": hi\n\n");
-        const on = (id: string) => res.write(`data: ${JSON.stringify({ babysitter: id })}\n\n`);
+        const on = (id: string) => res.write(`data: ${JSON.stringify({ delegator: id })}\n\n`);
         d.db.bus.on("changed", on);
         const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
         req.on("close", () => {
@@ -58,14 +58,14 @@ export function serve(d: { db: Db; factory: Factory; forge?: Forge; port: number
         if (!m[2] && req.method === "GET")
           return json(res, 200, { header: h, messages: d.db.messages(id), running: d.db.agent(id)?.status === "running" });
         if (m[2] === "/message" && req.method === "POST") {
-          if (h.agent) return json(res, 400, { error: "You talk only to the babysitter." });
+          if (h.agent) return json(res, 400, { error: "You talk only to the delegator." });
           const text = String((await body(req)).text ?? "").trim();
           if (!text) return json(res, 400, { error: "Write something first." });
           void d.factory.talk(id, text);
           return json(res, 202, { ok: true });
         }
-        if (m[2] === "/approve" && req.method === "POST") return json(res, 200, { text: d.factory.approve(h.babysitter) });
-        if (m[2] === "/start" && req.method === "POST") return json(res, 200, { text: d.factory.start(h.babysitter) });
+        if (m[2] === "/approve" && req.method === "POST") return json(res, 200, { text: d.factory.approve(h.delegator) });
+        if (m[2] === "/start" && req.method === "POST") return json(res, 200, { text: d.factory.start(h.delegator) });
       }
       if (p.startsWith("/api/")) return json(res, 404, { error: "Not found." });
       // The built page; any other path is the app.

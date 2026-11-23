@@ -1,11 +1,11 @@
 # Delivery: from intent to production
 
-**Status:** Built: DEL-1..21 · **Prefix:** DEL
+**Status:** Built: DEL-1..22 · **Prefix:** DEL
 
 ## Purpose
 
 An intent is the owner's description of a change. Once the owner merges it into the intents repo,
-Towercab gives it a babysitter: one agent that walks it through spec, plan, build and merge request,
+Towercab gives it a delegator: one agent that walks it through spec, plan, build and merge request,
 deploy and watch, starts the agents that do the work, and talks to the owner. The intent's autonomy
 says at which gate it stops for the owner.
 
@@ -13,7 +13,7 @@ says at which gate it stops for the owner.
 
 ### DEL-1 · The intents repo comes from the config
 Towercab reads intents from one git repo named in its config, and only from its main branch.
-- `babysitter.config.json` → `intents`: `{ "path": "<local checkout>" }` or `{ "github": "owner/name" }`
+- `delegator.config.json` → `intents`: `{ "path": "<local checkout>" }` or `{ "github": "owner/name" }`
   (cloned into the data folder). Pulled every `pollSeconds` (default 30).
 - Intent files: `*.md` anywhere under `intentsDir` (default `intents/`), with front matter
   `title`, `repo`, `autonomy` (1–4, or `a1`…`a4`), optional `kind` (`feature`, `bug`, `chore`) and `short`
@@ -61,29 +61,31 @@ If the verifier still asks for changes after three rounds, the gate waits for th
 ### DEL-8 · The owner approves or asks for changes
 At a gate the owner approves (the pull request is merged and the next stage starts) or asks for changes
 (a new round starts with the owner's words).
-- Through the babysitter's chat (its tools `approve_gate`, `request_changes`) or the Approve button.
+- Through the delegator's chat (its tools `approve_gate`, `request_changes`) or the Approve button.
 - Verified by `tests/pipeline.test.ts`: "owner feedback starts a new round".
 
 ### DEL-9 · Deploy, then watch, then done or rollback, always by themselves
 After the code merges, deploy and watch run without the owner; a failing watch rolls back and tells the owner.
 - Per repo, optional shell commands: `deploy` (run once; default: nothing, the merge deploys),
   `watch` (run every `watchEverySeconds`, default 60, for `watchMinutes`, default 10; exit 0 = healthy),
-  `rollback` (run on a failed watch). After a rollback the babysitter waits for the owner to decide.
+  `rollback` (run on a failed watch). After a rollback the delegator waits for the owner to decide.
 - Verified by `tests/pipeline.test.ts`: "a failing watch rolls back and waits on the owner".
 
-### DEL-10 · The babysitter does no work itself
-The babysitter only talks with the owner, starts builders and verifiers, and reports back.
-- Its Claude session has no file or shell tools; only `get_status`, `approve_gate`, `request_changes`.
-- Verified by `tests/babysitter.test.ts`: "the babysitter has only its own tools".
+### DEL-10 · The delegator does no work itself
+The delegator only talks with the owner, starts builders and verifiers, and reports back.
+- Its Claude session has no file, shell or web tools, only its own: `get_status`, `investigate`, `fix_ci`, `delegate`,
+  `merge_task`, `start`, `approve_gate`, `request_changes`, `retry`, `close`. What it needs to know it asks the
+  investigator (DEL-21); what must change it hands to a builder.
+- Verified by `tests/delegator.test.ts`: "the delegator has only its own tools".
 
 ### DEL-11 · Four statuses
-A babysitter is always in one of four statuses: waiting for the owner, agents working, waiting on something else, done.
+A delegator is always in one of four statuses: waiting for the owner, agents working, waiting on something else, done.
 - `owner` 👉 (a gate, a rollback, an error), `working` 🤖 (a builder or verifier runs), `waiting` 💤
   (deploy, watch, queued), `done` ✅. Sub-agents: `running` 🤖, `finished` ✅, `failed` ❌.
 - Verified by `tests/pipeline.test.ts`: "status follows the work".
 
 ### DEL-12 · Survives a restart
-After a restart each babysitter carries on from the stage it was in.
+After a restart each delegator carries on from the stage it was in.
 - State is in SQLite (`<data>/towercab.db`). A stage that was running starts its rounds again.
 - Verified by `tests/pipeline.test.ts`: "a restart resumes the stage".
 
@@ -106,17 +108,17 @@ Towercab reads the existing intents repo without anyone rewriting it: the earlie
   `dropped` → done (closed). `spec_pr`, `plan_pr` and `pr` become the spec, plan and build pull requests, with no
   verifier verdict. `waiting` becomes "waits for you"; when it starts with "approve" or "merge" the intent waits at the gate.
 - Priority `2i + u` under 7 marks it parked.
-- The babysitter's id is the intent's folder name.
+- The delegator's id is the intent's folder name.
 - Verified by `tests/mapper.test.ts`: "mapper: an earlier intent reads its title, repo and autonomy",
   "mapper: stage, waiting and pull requests carry over", "mapper: only intent.md counts in a folder per intent",
   "mapper: an imported intent mid-way is held at its stage with its pull requests".
 
 ### DEL-16 · A held intent waits for the owner to say start
 An intent picked up mid-way from the earlier Towercab, or any intent when `hold` is on, does nothing until the owner says start.
-- Config `hold` (default false): every new babysitter starts held. An imported intent past its start and not done is
+- Config `hold` (default false): every new delegator starts held. An imported intent past its start and not done is
   always held.
-- Held: no agent runs and nothing is merged; the babysitter shows 💤 (or 👉 when the earlier Towercab asked the
-  owner something). The owner lets it go with "start" in the chat (the babysitter's `start` tool) or the Start
+- Held: no agent runs and nothing is merged; the delegator shows 💤 (or 👉 when the earlier Towercab asked the
+  owner something). The owner lets it go with "start" in the chat (the delegator's `start` tool) or the Start
   button; approving a gate also lets it go.
 - Verified by `tests/mapper.test.ts`: "hold: a held intent waits until the owner says start".
 
@@ -126,40 +128,53 @@ The sidebar and header use a short name; when the intent has no `short`, Towerca
   in 2–3 words in the background, one intent at a time. The fake runner keeps the stand-in.
 - Verified by `tests/mapper.test.ts` (the stand-in) and by hand against Claude.
 
-### DEL-18 · The babysitter reads GitHub
-The babysitter can look at its pull requests on GitHub before it answers: their checks, what the base branch
-requires, and a failed job's log. It never guesses about CI.
-- Tools: `github_pr` (`gh pr view` with state, merge state, review and every check, plus the required checks from
-  the branch's rulesets and classic protection) and `github_log` (`gh run view --log-failed`, last 150 lines).
+### DEL-18 · A CI fix starts from what GitHub says
+The brief of a CI fix (DEL-19) carries the pull request's checks and the checks its base branch requires, so the
+builder starts from the facts. (The delegator's own `github_pr` and `github_log` tools are removed: the investigator
+reads GitHub now, DEL-21.)
+- `gh pr view` with state, merge state, review and every check, plus the required checks from the branch's rulesets
+  and classic protection.
 - A required check that no job reports is named as such ("Never reported"), with the note that the fix is on the
   base branch, since GitHub shows it as a check that is still waiting.
 - Verified by `tests/github.test.ts`: "github: a required check that never reports is named, with where the fix belongs",
   "github: the reader asks gh for the pull request and the branch rules".
 
 ### DEL-19 · The owner can have a pull request's CI fixed
-When the owner asks, the babysitter sends a builder to the pull request's own branch to fix its CI, and the fix is pushed there.
+When the owner asks, the delegator sends a builder to the pull request's own branch to fix its CI, and the fix is pushed there.
 - Tool `fix_ci(pr, problem)`. The builder gets the problem and the current checks; it resumes the stage's builder
   session. When the fix belongs outside the pull request (a ruleset, a secret), it changes nothing and says what the
   owner must do. Works on a held intent; the gate and hold stay as they were.
-- Verified by `tests/github.test.ts`: "github: the babysitter reads its pull requests and can send a builder to fix CI".
+- Verified by `tests/github.test.ts`: "github: the delegator reads its pull requests and can send a builder to fix CI".
 
-### DEL-20 · The babysitter delegates any other work
+### DEL-20 · The delegator delegates any other work
 Anything the owner wants done outside the intent's own stages (a CI workflow, a fix on main, a GitHub setting such as
-a ruleset) the babysitter hands to a builder, checked by a verifier, in any configured repo.
+a ruleset) the delegator hands to a builder, checked by a verifier, in any configured repo.
 - Tool `delegate(repo, task)`: task n runs on branch `tc/<intent>-task<n>` with builder and verifier rounds
   (agents `<intent>/task-<n>/builder|verifier`). Changed files open a pull request with the verifier's report; a
   change only on GitHub (a setting) opens none. `merge_task(n)` merges the pull request when the owner says so.
   The intent's own stage, gate and hold stay as they were. Tasks' pull requests show in the header.
 - Verified by `tests/delegate.test.ts`: "delegate: a builder does side work in its own pull request, merged when the owner says".
 
-### DEL-21 · The babysitter reads everything and changes nothing itself
-The babysitter can read any file, GitHub through `gh`, git and the web, so it can decide well what to hand over; every
-change goes through a builder.
-- Babysitter tools: Read, Glob, Grep, Bash, WebFetch, WebSearch and its own. Bash runs in the SDK sandbox (writes only
-  in `<data>/scratch/<intent>`; network to GitHub and package registries), and commands that change things (`gh pr
-  merge`, `gh api -X PUT`, `git push`, `rm`, a redirect to a file…) are refused with "hand it to a builder".
-- Builders' sandbox may reach the same hosts, so they can use `gh` and install packages.
-- Verified by `tests/delegate.test.ts`: "access: the babysitter reads freely but every change is refused".
+### DEL-21 · An investigator reads everything for the delegator
+When the delegator needs to know something, it asks the investigator: an agent that can read any file, GitHub
+through `gh`, git and the web, and changes nothing. Its answer comes back to the delegator, and its whole session is
+a read-only chat in the tree.
+- Tool `investigate(question)`; one investigator per intent (`<intent>/investigate/investigator`), resumed for every
+  question, one question at a time; its messages fall in chapters "Question 1", "Question 2"…; the delegator's chat
+  links each question. The investigator gets the intent's state with the question.
+- Investigator tools: Read, Glob, Grep, Bash, WebFetch, WebSearch. Bash runs in the SDK sandbox (writes only in
+  `<data>/scratch/<intent>`; network to GitHub and package registries), and commands that change things (`gh pr
+  merge`, `gh api -X PUT`, `git push`, `rm`, a redirect to a file…) are refused.
+- Agents get the owner's GitHub login as `GH_TOKEN` (read once with `gh auth token`; sandboxed commands cannot reach
+  the keyring), so `gh` works for the investigator and builders. Builders' sandbox reaches the same hosts.
+- Verified by `tests/delegate.test.ts`: "access: the investigator reads freely but every change is refused",
+  "investigate: the delegator asks a read-only investigator and gets its answer".
+
+### DEL-22 · The per-intent agent is the delegator
+The agent that walks an intent and talks with the owner is called the delegator (it was the babysitter).
+- A database from before is carried over on start: table `babysitters` → `delegators`, column `agents.babysitter` →
+  `delegator`, role `babysitter` → `delegator`.
+- Verified by hand against the running database.
 
 ## Out of scope
 

@@ -16,10 +16,10 @@ export function needsOwner(gate: number, autonomy: number): boolean {
   return gate >= autonomy;
 }
 
-/** DEL-11: the babysitter's status. */
+/** DEL-11: the delegator's status. */
 export type Status = "owner" | "working" | "waiting" | "done";
 export type AgentStatus = "running" | "finished" | "failed" | "idle";
-export type Role = "babysitter" | "builder" | "verifier";
+export type Role = "delegator" | "builder" | "verifier" | "investigator";
 
 export const STATUS_EMOJI: Record<Status, string> = { owner: "👉", working: "🤖", waiting: "💤", done: "✅" };
 export const AGENT_EMOJI: Record<AgentStatus, string> = { running: "🤖", finished: "✅", failed: "❌", idle: "💤" };
@@ -43,7 +43,7 @@ export interface PrInfo {
   rounds: number;
 }
 
-export interface Babysitter {
+export interface Delegator {
   id: string;
   intent_path: string;
   repo: string;
@@ -62,15 +62,15 @@ export interface Babysitter {
   watch_until: number | null;
   watch_next: number | null;
   note: string | null;
-  /** DEL-20: side work the babysitter delegated, in any configured repo. */
+  /** DEL-20: side work the delegator delegated, in any configured repo. */
   tasks: Task[];
-  /** DEL-16: 1 while the babysitter waits for the owner to say "start" before it does anything. */
+  /** DEL-16: 1 while the delegator waits for the owner to say "start" before it does anything. */
   held: number;
   created: number;
   updated: number;
 }
 
-/** DEL-20: a piece of work the babysitter handed to a builder outside the intent's own stages. */
+/** DEL-20: a piece of work the delegator handed to a builder outside the intent's own stages. */
 export interface Task {
   n: number;
   repo: string;
@@ -83,7 +83,7 @@ export interface Task {
 
 export interface Agent {
   id: string;
-  babysitter: string;
+  delegator: string;
   role: Role;
   /** A stage, or `task-<n>` for delegated work. */
   stage: string | null;
@@ -115,7 +115,7 @@ export interface Message {
   role: "user" | "assistant";
   text: string;
   tools: ChatTool[];
-  /** CHAT-8: the chapter it belongs to: a stage in a babysitter's chat, a round in a sub-agent's. */
+  /** CHAT-8: the chapter it belongs to: a stage in a delegator's chat, a round in a sub-agent's. */
   chapter: string | null;
   ref: MessageRef | null;
   at: number;

@@ -41,7 +41,7 @@ test("github: the reader asks gh for the pull request and the branch rules", asy
   expect(await gh.pr("/pr/app/1")).toMatch(/not a GitHub pull request/);
 });
 
-test("github: the babysitter reads its pull requests and can send a builder to fix CI", async () => {
+test("github: the delegator reads its pull requests and can send a builder to fix CI", async () => {
   const w = world();
   await w.pass();
   w.intents.merge("intents/weather.md", intentText({ autonomy: "a1" }));
@@ -53,6 +53,6 @@ test("github: the babysitter reads its pull requests and can send a builder to f
   const call = w.runner.calls.slice(before).find((c) => c.role === "builder")!;
   expect(call.prompt).toMatch(/CI of this pull request/);
   expect(call.cwd).toMatch(/tc_weather-spec/);
-  expect(w.db.babysitter("weather")).toMatchObject({ status: "owner", gate: "waiting" });
+  expect(w.db.delegator("weather")).toMatchObject({ status: "owner", gate: "waiting" });
   expect(w.db.messages("weather").at(-1)!.text).toMatch(/Pushed a CI fix/);
 });

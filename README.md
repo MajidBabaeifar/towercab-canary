@@ -1,9 +1,9 @@
 # Towercab
 
-Your software factory: a babysitter agent walks each intent to production.
+Your software factory: a delegator agent walks each intent to production.
 
-Merge an intent into your intents repo and it gets a **babysitter**: one agent that takes it through
-spec → plan → build & merge request → deploy → watch → done (or rollback). The babysitter does no work
+Merge an intent into your intents repo and it gets a **delegator**: one agent that takes it through
+spec → plan → build & merge request → deploy → watch → done (or rollback). The delegator does no work
 itself. At each of spec, plan and build it starts a **builder** and a **verifier**, which go up to three
 rounds between themselves before you see anything. Then one pull request goes up with one verifier report.
 
@@ -22,7 +22,7 @@ themselves.
 
 ## The page
 
-The sidebar is a tree: repo, then status, then each babysitter with its builders and verifiers.
+The sidebar is a tree: repo, then status, then each delegator with its builders and verifiers.
 
 - 👉 waits for you
 - 🤖 agents are working
@@ -30,8 +30,8 @@ The sidebar is a tree: repo, then status, then each babysitter with its builders
 - ✅ done
 
 Above each chat you see the stage, the repo, the 2–3 word title, the next step and the pull requests.
-A babysitter's chat is split into chapters by stage and links every builder and verifier round and every pull
-request. You talk only to babysitters; builder and verifier chats show their whole session, read-only.
+A delegator's chat is split into chapters by stage and links every builder and verifier round and every pull
+request. You talk only to delegators; builder and verifier chats show their whole session, read-only.
 
 ## An existing intents repo
 

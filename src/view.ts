@@ -1,14 +1,14 @@
 // CHAT-1, CHAT-2, CHAT-4: what the page shows, shaped on the server.
 
 import type { Db } from "./db.ts";
-import { AGENT_EMOJI, type Babysitter, STAGE_LABEL, STATUS_EMOJI, type Stage, type Status } from "./types.ts";
+import { AGENT_EMOJI, type Delegator, STAGE_LABEL, STATUS_EMOJI, type Stage, type Status } from "./types.ts";
 
 export interface TreeAgent {
   id: string;
   label: string;
   emoji: string;
 }
-export interface TreeBabysitter {
+export interface TreeDelegator {
   id: string;
   label: string;
   emoji: string;
@@ -20,7 +20,7 @@ export interface TreeSection {
   status: Status;
   label: string;
   emoji: string;
-  babysitters: TreeBabysitter[];
+  delegators: TreeDelegator[];
 }
 export interface TreeRepo {
   repo: string;
@@ -31,6 +31,7 @@ export interface TreeRepo {
 /** A stage's label, or "Task 2" for delegated work. */
 export function stageName(s: string | null): string {
   if (!s) return "";
+  if (s === "investigate") return "Questions";
   const t = /^task-(\d+)$/.exec(s);
   return t ? `Task ${t[1]}` : (STAGE_LABEL[s as Stage] ?? s);
 }
@@ -38,10 +39,10 @@ export function stageName(s: string | null): string {
 const SECTION_LABEL: Record<Status, string> = { owner: "Waiting on you", working: "Working", waiting: "Waiting", done: "Done" };
 const ORDER: Status[] = ["owner", "working", "waiting", "done"];
 
-/** CHAT-1: repo → status section → babysitter → its builders and verifiers. */
+/** CHAT-1: repo → status section → delegator → its builders and verifiers. */
 export function tree(db: Db): TreeRepo[] {
-  const repos = new Map<string, Babysitter[]>();
-  for (const b of db.babysitters()) repos.set(b.repo || "(no repo)", [...(repos.get(b.repo || "(no repo)") ?? []), b]);
+  const repos = new Map<string, Delegator[]>();
+  for (const b of db.delegators()) repos.set(b.repo || "(no repo)", [...(repos.get(b.repo || "(no repo)") ?? []), b]);
   const agents = db.agents();
   return [...repos.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -52,7 +53,7 @@ export function tree(db: Db): TreeRepo[] {
         status,
         label: SECTION_LABEL[status],
         emoji: STATUS_EMOJI[status],
-        babysitters: bs
+        delegators: bs
           .filter((b) => b.status === status)
           .sort((x, y) => y.updated - x.updated)
           .map((b) => ({
@@ -62,19 +63,22 @@ export function tree(db: Db): TreeRepo[] {
             status: b.status,
             stage: STAGE_LABEL[b.stage],
             agents: agents
-              .filter((a) => a.babysitter === b.id && a.role !== "babysitter")
+              .filter((a) => a.delegator === b.id && a.role !== "delegator")
               .map((a) => ({
                 id: a.id,
-                label: `${a.role === "builder" ? "Builder" : "Verifier"} · ${stageName(a.stage)}${a.round ? ` · r${a.round}` : ""}`,
+                label:
+                  a.role === "investigator"
+                    ? `Investigator${a.round ? ` · ${a.round} question${a.round > 1 ? "s" : ""}` : ""}`
+                    : `${a.role === "builder" ? "Builder" : "Verifier"} · ${stageName(a.stage)}${a.round ? ` · r${a.round}` : ""}`,
                 emoji: AGENT_EMOJI[a.status],
               })),
           })),
-      })).filter((s) => s.babysitters.length),
+      })).filter((s) => s.delegators.length),
     }));
 }
 
 export interface Header {
-  babysitter: string;
+  delegator: string;
   title: string;
   short: string;
   repo: string;
@@ -95,11 +99,11 @@ export interface Header {
 
 const TRACK: Stage[] = ["intent", "spec", "plan", "build", "deploy", "watch", "done"];
 
-/** CHAT-4: the header over a chat, for a babysitter or one of its agents. */
+/** CHAT-4: the header over a chat, for a delegator or one of its agents. */
 export function header(db: Db, agentId: string): Header | null {
   const a = db.agent(agentId);
   if (!a) return null;
-  const b = db.babysitter(a.babysitter);
+  const b = db.delegator(a.delegator);
   if (!b) return null;
   const at = b.stage === "rollback" ? TRACK.indexOf("watch") : TRACK.indexOf(b.stage);
   const track = TRACK.map((key, i) => ({
@@ -109,7 +113,7 @@ export function header(db: Db, agentId: string): Header | null {
   }));
   if (b.stage === "rollback") track[track.length - 1] = { key: "rollback", label: STAGE_LABEL.rollback, state: "failed" };
   return {
-    babysitter: b.id,
+    delegator: b.id,
     title: b.title,
     short: b.short,
     repo: b.repo,
@@ -128,6 +132,6 @@ export function header(db: Db, agentId: string): Header | null {
       // DEL-20: delegated tasks' pull requests, after the intent's own.
       ...b.tasks.flatMap((t) => (t.pr ? [{ key: `task-${t.n}`, stage: `Task ${t.n}${t.status === "merged" ? " (merged)" : ""}`, ...t.pr }] : [])),
     ],
-    agent: a.role === "babysitter" ? null : { id: a.id, role: a.role, stage: stageName(a.stage), round: a.round, emoji: AGENT_EMOJI[a.status], status: a.status },
+    agent: a.role === "delegator" ? null : { id: a.id, role: a.role, stage: stageName(a.stage), round: a.round, emoji: AGENT_EMOJI[a.status], status: a.status },
   };
 }
