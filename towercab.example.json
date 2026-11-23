@@ -3,6 +3,7 @@
   "intents": { "github": "OWNER/intents", "dir": "intents" },
   "pollSeconds": 30,
   "startExisting": false,
+  "hold": false,
   "model": "claude-opus-5-5",
   "maxRounds": 3,
   "repos": [

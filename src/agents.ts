@@ -1,6 +1,6 @@
 // DEL-5, DEL-10, DEL-14: running an agent, through the Claude Agent SDK or as a scripted stand-in.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { createSdkMcpServer, query, tool } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
@@ -38,9 +38,32 @@ export interface RunResult {
 }
 
 export type OnMessage = (text: string, tools: ChatTool[]) => void;
+/** CHAT-10: what a tool answered, by the id of its call. */
+export type OnToolResult = (toolId: string, output: string) => void;
 
 export interface Runner {
-  run(spec: RunSpec, onMessage: OnMessage): Promise<RunResult>;
+  run(spec: RunSpec, onMessage: OnMessage, onToolResult?: OnToolResult): Promise<RunResult>;
+  /** DEL-17: a 2–3 word name for an intent title. */
+  shortTitle?(title: string, model: string): Promise<string>;
+}
+
+const clip = (s: string, n = 4000) => (s.length > n ? `${s.slice(0, n)}\n… (${s.length - n} more characters)` : s);
+
+function resultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content))
+    return content.map((c: { type?: string; text?: string }) => (c.type === "text" ? (c.text ?? "") : `[${c.type}]`)).join("\n");
+  return "";
+}
+
+/** Falls back to the first words of a title, without the product name when it leads. */
+export function fallbackShort(title: string, repo = ""): string {
+  let words = title.replace(/^intent:\s*/i, "").replace(/[:.,]/g, " ").split(/\s+/).filter(Boolean);
+  if (repo && words.length > 3 && words[0]!.toLowerCase().replace(/'s$/, "") === repo.toLowerCase()) words = words.slice(1);
+  const small = new Set(["a", "an", "the", "me", "my", "i", "can", "it", "its", "and", "of", "to", "for", "on", "in"]);
+  const keep = words.filter((w, i) => i === 0 || !small.has(w.toLowerCase())).slice(0, 3);
+  const s = keep.join(" ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 const brief = (input: unknown): string => {
@@ -52,7 +75,19 @@ const inside = (cwd: string, p: unknown) => typeof p === "string" && !relative(c
 
 /** The real thing: one Claude Agent SDK session per agent, resumed between rounds. */
 export class SdkRunner implements Runner {
-  async run(spec: RunSpec, onMessage: OnMessage): Promise<RunResult> {
+  async shortTitle(title: string, model: string): Promise<string> {
+    const q = query({
+      prompt: `Name this piece of work in 2 or 3 plain words, like "Dark mode" or "Login email bug". Answer with the words only.\n\n${title}`,
+      options: { model, tools: [], settingSources: [], maxTurns: 1 },
+    });
+    let out = "";
+    for await (const m of q) if (m.type === "result" && m.subtype === "success") out = m.result;
+    const s = out.trim().replace(/^["'`]|["'`.]$/g, "").split("\n")[0]!.trim();
+    if (!s || s.split(/\s+/).length > 5) throw new Error("No usable short title.");
+    return s;
+  }
+
+  async run(spec: RunSpec, onMessage: OnMessage, onToolResult?: OnToolResult): Promise<RunResult> {
     const ownTools = spec.tools ?? [];
     const server = ownTools.length
       ? createSdkMcpServer({
@@ -100,10 +135,15 @@ export class SdkRunner implements Runner {
         const tools: ChatTool[] = [];
         for (const b of m.message.content) {
           if (b.type === "text" && b.text.trim()) text += (text ? "\n\n" : "") + b.text.trim();
-          if (b.type === "tool_use") tools.push({ name: b.name.replace(/^mcp__bs__/, ""), input: brief(b.input) });
+          if (b.type === "tool_use") tools.push({ id: b.id, name: b.name.replace(/^mcp__bs__/, ""), input: brief(b.input) });
         }
         if (text || tools.length) onMessage(text, tools);
         res.session = m.session_id;
+      } else if (m.type === "user" && !m.parent_tool_use_id && onToolResult) {
+        const content = m.message.content;
+        if (Array.isArray(content))
+          for (const b of content)
+            if (b.type === "tool_result") onToolResult(b.tool_use_id, clip(resultText(b.content)));
       } else if (m.type === "result") {
         res = {
           session: m.session_id,
@@ -132,8 +172,18 @@ export class FakeRunner implements Runner {
     this.delayMs = delayMs;
   }
 
-  async run(spec: RunSpec, onMessage: OnMessage): Promise<RunResult> {
+  async shortTitle(title: string): Promise<string> {
+    return fallbackShort(title);
+  }
+
+  async run(spec: RunSpec, onMessage: OnMessage, onToolResult?: OnToolResult): Promise<RunResult> {
     this.calls.push(spec);
+    const n = this.calls.length;
+    const call = (name: string, input: unknown, output: string, text = "") => {
+      const id = `fake-${n}-${name}-${Math.random().toString(36).slice(2, 7)}`;
+      onMessage(text, [{ id, name, input: JSON.stringify(input) }]);
+      onToolResult?.(id, output);
+    };
     if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
     const session = spec.resume ?? `fake-${spec.role}-${this.calls.length}`;
     const f = spec.fake ?? { stage: "spec", round: 1, intent: "x" };
@@ -142,8 +192,15 @@ export class FakeRunner implements Runner {
         f.stage === "spec" ? `specs/${f.intent}.md` : f.stage === "plan" ? `plans/${f.intent}.md` : `src/${f.intent}.txt`;
       const p = join(spec.cwd, file);
       mkdirSync(dirname(p), { recursive: true });
-      writeFileSync(p, `# ${f.stage} for ${f.intent}\n\nRound ${f.round}.\n`);
-      onMessage(`I wrote ${file}.`, [{ name: "Write", input: JSON.stringify({ file_path: file }) }]);
+      const content = `# ${f.stage} for ${f.intent}\n\nRound ${f.round}.\n`;
+      if (f.round === 1) {
+        call("Glob", { pattern: "**/*.md" }, "README.md\nspecs/README.md", "Let me look at how this repo is laid out first.");
+        call("Read", { file_path: "README.md" }, "# app\n");
+      } else call("Read", { file_path: file }, readFileSafe(p), "I'll fix what the verifier found.");
+      writeFileSync(p, content);
+      call("Write", { file_path: file, content }, `File written: ${file}`);
+      call("Bash", { command: "npm test" }, "Tests  4 passed (4)");
+      onMessage(`I wrote ${file}${f.round > 1 ? ", with the verifier's findings fixed" : ""}. The checks pass.`, []);
       return { session, text: `Wrote ${file}.`, structured: undefined, cost: 0 };
     }
     if (spec.role === "verifier") {
@@ -153,18 +210,30 @@ export class FakeRunner implements Runner {
         findings: verdict === "pass" ? "" : "The acceptance criteria are not testable yet.",
         report: `Round ${f.round}: ${verdict === "pass" ? "matches the intent" : "needs changes"}.`,
       };
-      onMessage(out.report, [{ name: "Read", input: "{}" }]);
+      const file = f.stage === "spec" ? `specs/${f.intent}.md` : f.stage === "plan" ? `plans/${f.intent}.md` : `src/${f.intent}.txt`;
+      call("Bash", { command: "git diff origin/main...HEAD --stat" }, ` ${file} | 3 +++\n 1 file changed, 3 insertions(+)`, `Round ${f.round}: reading the change.`);
+      call("Read", { file_path: file }, `# ${f.stage} for ${f.intent}\n\nRound ${f.round}.`);
+      onMessage(verdict === "pass" ? `It matches the intent. ${out.report}` : `Not yet: ${out.findings}`, []);
       return { session, text: JSON.stringify(out), structured: out, cost: 0 };
     }
-    // Babysitter: "approve", "change …" or anything else for the status.
+    // The babysitter: "start", "approve", "change …" or anything else for the status.
     const say = spec.prompt.split("\n")[0] ?? "";
     const t = (n: string) => spec.tools?.find((x) => x.name === n);
     let text: string;
-    if (/^(approve|yes|ok|go)\b/i.test(say) && t("approve_gate")) text = await t("approve_gate")!.handler({});
+    if (/^(start|take over|go ahead|begin)\b/i.test(say) && t("start")) text = await t("start")!.handler({});
+    else if (/^(approve|yes|ok|go)\b/i.test(say) && t("approve_gate")) text = await t("approve_gate")!.handler({});
     else if (/^change\b/i.test(say) && t("request_changes"))
       text = await t("request_changes")!.handler({ feedback: say.replace(/^change\s*/i, "") });
     else text = (await t("get_status")?.handler({})) ?? "Nothing to report.";
     onMessage(text, []);
     return { session, text, structured: undefined, cost: 0 };
+  }
+}
+
+function readFileSafe(p: string): string {
+  try {
+    return readFileSync(p, "utf8");
+  } catch {
+    return "";
   }
 }

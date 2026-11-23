@@ -1,18 +1,18 @@
 # Delivery: from intent to production
 
-**Status:** Built: DEL-1..14 · **Prefix:** DEL
+**Status:** Built: DEL-1..17 · **Prefix:** DEL
 
 ## Purpose
 
 An intent is the owner's description of a change. Once the owner merges it into the intents repo,
-Babysitter gives it a babysitter: one agent that walks it through spec, plan, build and merge request,
+Towercab gives it a babysitter: one agent that walks it through spec, plan, build and merge request,
 deploy and watch, starts the agents that do the work, and talks to the owner. The intent's autonomy
 says at which gate it stops for the owner.
 
 ## Requirements
 
 ### DEL-1 · The intents repo comes from the config
-Babysitter reads intents from one git repo named in its config, and only from its main branch.
+Towercab reads intents from one git repo named in its config, and only from its main branch.
 - `babysitter.config.json` → `intents`: `{ "path": "<local checkout>" }` or `{ "github": "owner/name" }`
   (cloned into the data folder). Pulled every `pollSeconds` (default 30).
 - Intent files: `*.md` anywhere under `intentsDir` (default `intents/`), with front matter
@@ -22,8 +22,8 @@ Babysitter reads intents from one git repo named in its config, and only from it
 
 ### DEL-2 · Only a merged intent starts, and only the owner merges intents
 An intent starts only once its file is on main; agents may propose intents but never merge them.
-- Gate 0 is the owner's merge into the intents repo. Babysitter never writes to the intents repo.
-- Intents already on main when Babysitter first syncs are recorded as seen and not started, unless
+- Gate 0 is the owner's merge into the intents repo. Towercab never writes to the intents repo.
+- Intents already on main when Towercab first syncs are recorded as seen and not started, unless
   `startExisting` is true. Each intent starts once, ever (keyed by its file path).
 - Verified by `tests/intents.test.ts`: "first sync records existing intents without starting them".
 
@@ -48,7 +48,7 @@ three rounds, before anyone else looks.
 - Verified by `tests/pipeline.test.ts`: "the verifier sends work back and the builder is resumed".
 
 ### DEL-6 · One pull request per stage, with one report
-Babysitter commits the builder's work, opens a pull request, and the verifier posts one comment: the
+Towercab commits the builder's work, opens a pull request, and the verifier posts one comment: the
 report of the whole review and its verdict.
 - The rounds themselves are not posted; they stay in the agents' chats on the page.
 - Spec: `specs/` of the target repo. Plan: `plans/<intent>.md`. Build: the code.
@@ -84,7 +84,7 @@ A babysitter is always in one of four statuses: waiting for the owner, agents wo
 
 ### DEL-12 · Survives a restart
 After a restart each babysitter carries on from the stage it was in.
-- State is in SQLite (`<data>/babysitter.db`). A stage that was running starts its rounds again.
+- State is in SQLite (`<data>/towercab.db`). A stage that was running starts its rounds again.
 - Verified by `tests/pipeline.test.ts`: "a restart resumes the stage".
 
 ### DEL-13 · Pull requests on GitHub, or a local repo
@@ -95,6 +95,36 @@ A target repo is either on GitHub (pull requests through `gh`) or a local git re
 ### DEL-14 · A fake mode to try it without spending
 `--fake` runs every agent as a scripted stand-in, so the whole flow can be seen without calling Claude.
 - Verified by every pipeline test.
+
+### DEL-15 · Intents written for the earlier Towercab are read as they are
+Towercab reads the existing intents repo without anyone rewriting it: the earlier format is mapped on read.
+- Earlier format: a folder per intent, `intents/<id>-<slug>/intent.md` (`plan.md` and other files beside it are
+  ignored), front matter `repo`, `u`, `i`, `a` (a1..a5), optional `stage`, `waiting`, `spec_pr`, `plan_pr`, `pr`,
+  and the title in a `# Intent: <title>` heading. A file is in this format when it is an `intent.md` or has `u` and `i`.
+- Autonomy: a1..a3 keep their gate (spec, plan, merge); a4 and a5 become a4; none is a2.
+- Stage: none → intent (not started), `spec` → spec, `plan` → plan, `code`/`maintain` → build, `done` → done,
+  `dropped` → done (closed). `spec_pr`, `plan_pr` and `pr` become the spec, plan and build pull requests, with no
+  verifier verdict. `waiting` becomes "waits for you"; when it starts with "approve" or "merge" the intent waits at the gate.
+- Priority `2i + u` under 7 marks it parked.
+- The babysitter's id is the intent's folder name.
+- Verified by `tests/mapper.test.ts`: "mapper: an earlier intent reads its title, repo and autonomy",
+  "mapper: stage, waiting and pull requests carry over", "mapper: only intent.md counts in a folder per intent",
+  "mapper: an imported intent mid-way is held at its stage with its pull requests".
+
+### DEL-16 · A held intent waits for the owner to say start
+An intent picked up mid-way from the earlier Towercab, or any intent when `hold` is on, does nothing until the owner says start.
+- Config `hold` (default false): every new babysitter starts held. An imported intent past its start and not done is
+  always held.
+- Held: no agent runs and nothing is merged; the babysitter shows 💤 (or 👉 when the earlier Towercab asked the
+  owner something). The owner lets it go with "start" in the chat (the babysitter's `start` tool) or the Start
+  button; approving a gate also lets it go.
+- Verified by `tests/mapper.test.ts`: "hold: a held intent waits until the owner says start".
+
+### DEL-17 · Each intent gets a 2–3 word name
+The sidebar and header use a short name; when the intent has no `short`, Towercab makes one.
+- The first words of the title stand in at once (a leading product name dropped); then `titleModel` names it
+  in 2–3 words in the background, one intent at a time. The fake runner keeps the stand-in.
+- Verified by `tests/mapper.test.ts` (the stand-in) and by hand against Claude.
 
 ## Out of scope
 

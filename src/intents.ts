@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
 import { run } from "./exec.ts";
+import { earlierTitle, type ImportedState, isEarlierFormat, mapAutonomy, mapState } from "./mapper.ts";
 
 export interface Intent {
   path: string;
@@ -13,6 +14,8 @@ export interface Intent {
   kind: string;
   short: string;
   body: string;
+  /** DEL-15: set for an intent in the earlier Towercab's format: where it already stands. */
+  imported?: ImportedState;
 }
 
 /** Reads `key: value` front matter; anything without front matter is not an intent. */
@@ -25,6 +28,17 @@ export function parseIntent(path: string, text: string): Intent | null {
     if (kv) fm[kv[1]!.toLowerCase()] = kv[2]!.trim().replace(/^["']|["']$/g, "");
   }
   const body = m[2]!.trim();
+  if (isEarlierFormat(path, fm))
+    return {
+      path,
+      title: fm.title || earlierTitle(body) || path.replace(/\/intent\.md$/, "").replace(/^.*\//, ""),
+      repo: fm.repo ?? "",
+      autonomy: mapAutonomy(fm.autonomy ?? fm.a),
+      kind: fm.kind || "feature",
+      short: fm.short || "",
+      body,
+      imported: mapState(fm),
+    };
   const heading = /^#\s+(.+)$/m.exec(body)?.[1];
   const title = fm.title || heading || path.replace(/^.*\//, "").replace(/\.md$/, "");
   const a = Number(String(fm.autonomy ?? "1").replace(/^a/i, ""));
@@ -60,7 +74,9 @@ export class IntentSource {
     const out = await run("git", ["-C", this.dir, "ls-tree", "-r", "--name-only", this.ref, "--", this.cfg.intents.dir]);
     return out
       .split("\n")
-      .filter((p) => p.endsWith(".md") && !/(^|\/)(README|_)[^/]*$/i.test(p));
+      // DEL-15: in a folder per intent only intent.md is the intent; plan.md and notes beside it are not.
+      .filter((p) => p.endsWith(".md") && !/(^|\/)(README|_)[^/]*$/i.test(p))
+      .filter((p) => !/\/[^/]+\/[^/]+\.md$/.test(p.slice(this.cfg.intents.dir.length)) || p.endsWith("/intent.md"));
   }
 
   async read(path: string): Promise<Intent | null> {

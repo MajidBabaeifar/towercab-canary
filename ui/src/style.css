@@ -110,3 +110,48 @@ a { color: var(--accent); }
   .app { grid-template-columns: 1fr; grid-template-rows: 40vh 1fr; }
   .main { height: 60vh; }
 }
+
+/* CHAT-8: chapters. */
+.thread { position: relative; }
+.msg.system { max-width: 760px; width: 100%; margin: 8px auto 0; }
+.chapter { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; scroll-margin-top: 12px; }
+.chapter::before, .chapter::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.toc { position: absolute; top: 10px; right: 14px; z-index: 2; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; font-size: 12px; max-height: 50%; overflow: auto; }
+.toc button { text-align: left; padding: 2px 8px; border-radius: 4px; color: var(--muted); }
+.toc button:hover { background: var(--hover); color: var(--fg); }
+@media (max-width: 1100px) { .toc { position: static; flex-direction: row; flex-wrap: wrap; border-width: 0 0 1px; border-radius: 0; max-height: none; } }
+
+/* CHAT-9: links to sub-agents and pull requests. */
+.ref { display: flex; align-items: center; gap: 8px; margin: 6px 0 2px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); text-decoration: none; color: var(--fg); font-size: 13px; max-width: 460px; }
+.ref:hover { border-color: var(--accent); }
+.ref-label { flex: 1; }
+.ref-go { color: var(--accent); font-size: 12px; }
+.msg.agent .who, .msg.user .who { font-size: 11px; color: var(--muted); }
+
+/* CHAT-10: tool calls with their answers. */
+.tool summary { list-style: none; }
+.tool summary::before { content: "▸ "; }
+.tool[open] summary::before { content: "▾ "; }
+.tool-name { color: var(--fg); font-weight: 600; }
+.tool-arg { font-family: ui-monospace, monospace; }
+.tool-out { border-left: 2px solid var(--ok); max-height: 260px; overflow: auto; }
+
+/* A sub-agent's chat looks unlike the babysitter's. */
+.head.sub { border-top: 3px solid var(--warn); }
+.sub-banner { background: color-mix(in srgb, var(--warn) 16%, transparent); border-radius: 6px; padding: 6px 10px; font-size: 13px; }
+.thread.sub .viewport { background: color-mix(in srgb, var(--panel) 60%, var(--bg)); }
+.thread.sub .msg.agent { border-left: 2px solid var(--line); padding-left: 10px; }
+
+/* CHAT-11: a local pull request. */
+.pr-view { display: flex; flex-direction: column; height: 100vh; min-height: 0; }
+.pr-body { overflow: auto; padding: 16px 20px; display: grid; gap: 12px; align-content: start; }
+.pr-desc { margin: 0; white-space: pre-wrap; font: inherit; }
+.pr-comment { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--panel); }
+.pr-h { font-size: 14px; margin: 8px 0 0; }
+.diff { font: 12px/1.45 ui-monospace, monospace; border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
+.dl { white-space: pre; padding: 0 10px; }
+.dl.add { background: color-mix(in srgb, var(--ok) 18%, transparent); }
+.dl.del { background: color-mix(in srgb, var(--bad) 18%, transparent); }
+.dl.hunk { color: var(--accent); }
+.dl.file { font-weight: 700; background: var(--panel); border-top: 1px solid var(--line); padding: 4px 10px; }
+.dl.meta { color: var(--muted); }

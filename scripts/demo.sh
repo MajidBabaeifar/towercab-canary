@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A scratch world to try Babysitter with fake agents: a local intents repo, a local app repo, and a few
+# A scratch world to try Towercab with fake agents: a local intents repo, a local app repo, and a few
 # intents at different autonomy levels. Usage: scripts/demo.sh [dir]; then npm run start:fake -- --config <dir>/config.json
 set -euo pipefail
 dir=$(realpath -m "${1:-.data/demo}")

@@ -29,6 +29,8 @@ export interface Config {
   model: string;
   titleModel: string;
   maxRounds: number;
+  /** DEL-16: every new babysitter waits for the owner to say start. */
+  hold: boolean;
   fake: boolean;
 }
 
@@ -36,7 +38,7 @@ export function loadConfig(file: string | null, over: Partial<Config> = {}): Con
   const raw = file ? (JSON.parse(readFileSync(file, "utf8")) as Partial<Config>) : {};
   const base = file ? resolve(file, "..") : process.cwd();
   const cfg: Config = {
-    dataDir: resolve(base, raw.dataDir ?? join(homedir(), ".local/share/babysitter")),
+    dataDir: resolve(base, raw.dataDir ?? join(homedir(), ".local/share/towercab-next")),
     port: raw.port ?? 4317,
     intents: {
       dir: "intents",
@@ -50,6 +52,7 @@ export function loadConfig(file: string | null, over: Partial<Config> = {}): Con
     model: raw.model ?? "claude-opus-5-5",
     titleModel: raw.titleModel ?? "claude-haiku-5-5",
     maxRounds: raw.maxRounds ?? 3,
+    hold: raw.hold ?? false,
     fake: raw.fake ?? false,
     ...over,
   };

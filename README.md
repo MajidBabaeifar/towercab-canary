@@ -1,6 +1,6 @@
-# Babysitter
+# Towercab
 
-A personal assistant that walks your intents to production with agents.
+Your software factory: a babysitter agent walks each intent to production.
 
 Merge an intent into your intents repo and it gets a **babysitter**: one agent that takes it through
 spec → plan → build & merge request → deploy → watch → done (or rollback). The babysitter does no work
@@ -30,13 +30,20 @@ The sidebar is a tree: repo, then status, then each babysitter with its builders
 - ✅ done
 
 Above each chat you see the stage, the repo, the 2–3 word title, the next step and the pull requests.
-You talk only to babysitters; builder and verifier chats are read-only.
+A babysitter's chat is split into chapters by stage and links every builder and verifier round and every pull
+request. You talk only to babysitters; builder and verifier chats show their whole session, read-only.
+
+## An existing intents repo
+
+Intents written for the earlier Towercab (`intents/<id>-<slug>/intent.md` with `u`, `i`, `a`, `stage`…) are read
+as they are. One that was already under way shows where it stands, with its pull requests, and waits until you say
+**start**. Set `"hold": true` to make every intent wait for that.
 
 ## Run it
 
 ```bash
 npm ci && npm run build
-cp babysitter.example.json babysitter.config.json   # then edit it
+cp towercab.example.json towercab.config.json   # then edit it
 npm start                                            # http://127.0.0.1:4317
 ```
 

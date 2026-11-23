@@ -14,7 +14,7 @@ test("groups by repo and status", async () => {
   expect(t[0]!.sections.map((s) => `${s.emoji} ${s.label}`)).toEqual(["👉 Waiting on you", "✅ Done"]);
   const weather = t[0]!.sections[0]!.babysitters[0]!;
   expect(weather).toMatchObject({ label: "Home weather", emoji: "👉" });
-  expect(weather.agents.map((a) => `${a.emoji} ${a.label}`)).toEqual(["💤 builder · spec · r2", "💤 verifier · spec · r2"]);
+  expect(weather.agents.map((a) => `${a.emoji} ${a.label}`)).toEqual(["💤 Builder · Spec · r2", "💤 Verifier · Spec · r2"]);
   expect(t[0]!.sections[1]!.babysitters[0]!.label).toBe("Faster login page");
 });
 

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import type { Db } from "./db.ts";
+import type { Forge } from "./forge.ts";
 import type { Factory } from "./pipeline.ts";
 import { header, tree } from "./view.ts";
 
@@ -26,7 +27,7 @@ async function body(req: IncomingMessage): Promise<Record<string, string>> {
   return s ? (JSON.parse(s) as Record<string, string>) : {};
 }
 
-export function serve(d: { db: Db; factory: Factory; port: number; uiDir: string }): Server {
+export function serve(d: { db: Db; factory: Factory; forge?: Forge; port: number; uiDir: string }): Server {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     const p = url.pathname;
@@ -44,7 +45,12 @@ export function serve(d: { db: Db; factory: Factory; port: number; uiDir: string
         });
         return;
       }
-      const m = /^\/api\/agent\/(.+?)(\/message|\/approve)?$/.exec(p);
+      const pr = /^\/api\/pr\/([^/]+)\/(\d+)$/.exec(p);
+      if (pr && d.forge) {
+        const found = d.forge.localPr(decodeURIComponent(pr[1]!), Number(pr[2]));
+        return found ? json(res, 200, found) : json(res, 404, { error: "No such pull request." });
+      }
+      const m = /^\/api\/agent\/(.+?)(\/message|\/approve|\/start)?$/.exec(p);
       if (m) {
         const id = decodeURIComponent(m[1]!);
         const h = header(d.db, id);
@@ -59,6 +65,7 @@ export function serve(d: { db: Db; factory: Factory; port: number; uiDir: string
           return json(res, 202, { ok: true });
         }
         if (m[2] === "/approve" && req.method === "POST") return json(res, 200, { text: d.factory.approve(h.babysitter) });
+        if (m[2] === "/start" && req.method === "POST") return json(res, 200, { text: d.factory.start(h.babysitter) });
       }
       if (p.startsWith("/api/")) return json(res, 404, { error: "Not found." });
       // The built page; any other path is the app.

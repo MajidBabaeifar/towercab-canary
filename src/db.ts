@@ -4,18 +4,18 @@ import { EventEmitter } from "node:events";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Agent, AgentStatus, Babysitter, ChatTool, Message, Role, Stage } from "./types.ts";
+import type { Agent, AgentStatus, Babysitter, ChatTool, Message, MessageRef, Role, Stage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS babysitters (
   id TEXT PRIMARY KEY, intent_path TEXT UNIQUE, repo TEXT, title TEXT, short TEXT, kind TEXT,
   autonomy INTEGER, stage TEXT, status TEXT, gate TEXT, next TEXT, session TEXT, prs TEXT,
-  feedback TEXT, watch_until INTEGER, watch_next INTEGER, note TEXT, created INTEGER, updated INTEGER);
+  feedback TEXT, watch_until INTEGER, watch_next INTEGER, note TEXT, held INTEGER DEFAULT 0, created INTEGER, updated INTEGER);
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY, babysitter TEXT, role TEXT, stage TEXT, round INTEGER, status TEXT,
   session TEXT, created INTEGER);
 CREATE TABLE IF NOT EXISTS messages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT, role TEXT, text TEXT, tools TEXT, at INTEGER);
+  id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT, role TEXT, text TEXT, tools TEXT, chapter TEXT, ref TEXT, at INTEGER);
 CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, at INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 `;
@@ -30,6 +30,12 @@ export class Db {
     if (file !== ":memory:") mkdirSync(dirname(file), { recursive: true });
     this.sql = new DatabaseSync(file);
     this.sql.exec(SCHEMA);
+    // Columns added after the first release.
+    const has = (t: string, c: string) =>
+      (this.sql.prepare(`PRAGMA table_info(${t})`).all() as Row[]).some((r) => r.name === c);
+    if (!has("babysitters", "held")) this.sql.exec("ALTER TABLE babysitters ADD COLUMN held INTEGER DEFAULT 0");
+    if (!has("messages", "chapter")) this.sql.exec("ALTER TABLE messages ADD COLUMN chapter TEXT");
+    if (!has("messages", "ref")) this.sql.exec("ALTER TABLE messages ADD COLUMN ref TEXT");
   }
 
   private changed(id: string) {
@@ -67,12 +73,12 @@ export class Db {
     this.sql
       .prepare(
         `INSERT INTO babysitters (id, intent_path, repo, title, short, kind, autonomy, stage, status, gate, next,
-         session, prs, feedback, watch_until, watch_next, note, created, updated)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         session, prs, feedback, watch_until, watch_next, note, held, created, updated)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         b.id, b.intent_path, b.repo, b.title, b.short, b.kind, b.autonomy, b.stage, b.status, b.gate, b.next,
-        b.session, JSON.stringify(b.prs), b.feedback, b.watch_until, b.watch_next, b.note, b.created, b.updated,
+        b.session, JSON.stringify(b.prs), b.feedback, b.watch_until, b.watch_next, b.note, b.held, b.created, b.updated,
       );
     this.insertAgent({ id: b.id, babysitter: b.id, role: "babysitter", stage: null, round: 0, status: "idle", session: null, created: b.created });
     this.changed(b.id);
@@ -126,11 +132,38 @@ export class Db {
     return (this.sql.prepare("SELECT * FROM messages WHERE agent = ? ORDER BY id").all(agent) as Row[]).map((r) => ({
       ...(r as unknown as Message),
       tools: JSON.parse(String(r.tools ?? "[]")) as ChatTool[],
+      chapter: (r.chapter as string | null) ?? null,
+      ref: r.ref ? (JSON.parse(String(r.ref)) as MessageRef) : null,
     }));
   }
-  addMessage(agent: string, role: "user" | "assistant", text: string, tools: ChatTool[] = [], at = Date.now()) {
-    this.sql.prepare("INSERT INTO messages (agent, role, text, tools, at) VALUES (?, ?, ?, ?, ?)").run(agent, role, text, JSON.stringify(tools), at);
+  addMessage(
+    agent: string,
+    role: "user" | "assistant",
+    text: string,
+    tools: ChatTool[] = [],
+    at = Date.now(),
+    extra: { chapter?: string | null; ref?: MessageRef | null } = {},
+  ) {
+    this.sql
+      .prepare("INSERT INTO messages (agent, role, text, tools, chapter, ref, at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run(agent, role, text, JSON.stringify(tools), extra.chapter ?? null, extra.ref ? JSON.stringify(extra.ref) : null, at);
     const a = this.agent(agent);
     if (a) this.changed(a.babysitter);
+  }
+  /** CHAT-10: a tool's answer, put on the message that called it. */
+  setToolOutput(agent: string, toolId: string, output: string) {
+    const rows = this.sql
+      .prepare("SELECT id, tools FROM messages WHERE agent = ? AND tools LIKE ? ORDER BY id DESC LIMIT 5")
+      .all(agent, `%${toolId}%`) as Row[];
+    for (const r of rows) {
+      const tools = JSON.parse(String(r.tools)) as ChatTool[];
+      const t = tools.find((x) => x.id === toolId);
+      if (!t) continue;
+      t.output = output;
+      this.sql.prepare("UPDATE messages SET tools = ? WHERE id = ?").run(JSON.stringify(tools), r.id as number);
+      const a = this.agent(agent);
+      if (a) this.changed(a.babysitter);
+      return;
+    }
   }
 }

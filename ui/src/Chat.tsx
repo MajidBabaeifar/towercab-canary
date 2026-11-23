@@ -1,4 +1,6 @@
-// CHAT-3: the chat, on assistant-ui's primitives. The owner writes only to babysitters; sub-agents are read-only.
+// CHAT-3, CHAT-8..10: the chat, on assistant-ui's primitives. The owner writes only to babysitters; sub-agents
+// are read-only. Messages fall into chapters (a stage, or a round), and a message can link to a sub-agent's
+// chat or a pull request.
 
 import {
   AssistantRuntimeProvider,
@@ -11,17 +13,53 @@ import {
   type ThreadMessageLike,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import type { Message } from "../../src/types.ts";
-import { agentUrl, post } from "./api.ts";
+import { useMemo } from "react";
+import type { Message, MessageRef } from "../../src/types.ts";
+import { agentUrl, post, prHref } from "./api.ts";
 
-function convert(m: Message): ThreadMessageLike {
+/** A chat item: a message, or the start of a chapter. */
+type Item = { kind: "msg"; m: Message } | { kind: "chapter"; title: string; key: string };
+
+export const chapterId = (title: string) => `chapter-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+
+/** CHAT-8: a divider wherever the chapter changes. */
+export function withChapters(messages: Message[]): Item[] {
+  const out: Item[] = [];
+  let cur: string | null = null;
+  const seen = new Set<string>();
+  for (const m of messages) {
+    if (m.chapter && m.chapter !== cur) {
+      cur = m.chapter;
+      // A chapter seen before (the owner asked for changes) gets its own divider, numbered.
+      let title = m.chapter;
+      for (let n = 2; seen.has(title); n++) title = `${m.chapter} (${n})`;
+      seen.add(title);
+      out.push({ kind: "chapter", title, key: `c-${m.id}` });
+    }
+    out.push({ kind: "msg", m });
+  }
+  return out;
+}
+
+function convert(it: Item): ThreadMessageLike {
+  if (it.kind === "chapter") return { id: it.key, role: "system", content: [{ type: "text", text: it.title }] };
+  const m = it.m;
   return {
     id: String(m.id),
     role: m.role,
     createdAt: new Date(m.at),
     content: [
       ...(m.text ? [{ type: "text" as const, text: m.text }] : []),
-      ...m.tools.map((t, i) => ({ type: "tool-call" as const, toolCallId: `${m.id}-${i}`, toolName: t.name, argsText: t.input, result: "" })),
+      ...m.tools.map((t, i) => ({
+        type: "tool-call" as const,
+        toolCallId: t.id ?? `${m.id}-${i}`,
+        toolName: t.name,
+        argsText: t.input,
+        result: t.output ?? undefined,
+      })),
+      ...(m.ref
+        ? [{ type: "tool-call" as const, toolCallId: `${m.id}-ref`, toolName: "__ref", argsText: JSON.stringify(m.ref), result: "" }]
+        : []),
     ],
   };
 }
@@ -44,37 +82,132 @@ function Text({ text }: TextMessagePartProps) {
   );
 }
 
-function Tool({ toolName, argsText }: ToolCallMessagePartProps) {
+function pretty(s: string): string {
+  try {
+    const v = JSON.parse(s) as Record<string, unknown>;
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      const keys = Object.keys(v);
+      if (keys.length === 1) return String(v[keys[0]!]);
+      return keys.map((k) => `${k}: ${typeof v[k] === "string" ? v[k] : JSON.stringify(v[k])}`).join("\n");
+    }
+  } catch {
+    // Not JSON: show it as it is.
+  }
+  return s;
+}
+
+function oneLine(s: string): string {
+  const l = pretty(s).split("\n")[0] ?? "";
+  return l.length > 80 ? `${l.slice(0, 80)}…` : l;
+}
+
+/** CHAT-10: a tool call, folded, with what it answered. */
+function Tool({ toolName, argsText, result }: ToolCallMessagePartProps) {
+  if (toolName === "__ref") return <RefCard r={JSON.parse(argsText) as MessageRef} />;
+  const out = typeof result === "string" ? result : result === undefined ? undefined : JSON.stringify(result);
   return (
     <details className="tool">
-      <summary>⚙ {toolName}</summary>
-      <pre>{argsText}</pre>
+      <summary>
+        <span className="tool-name">{toolName}</span> <span className="tool-arg">{oneLine(argsText)}</span>
+        {out === undefined ? <span className="tool-wait"> …</span> : null}
+      </summary>
+      <pre className="tool-in">{pretty(argsText)}</pre>
+      {out !== undefined ? <pre className="tool-out">{out || "(no output)"}</pre> : null}
     </details>
+  );
+}
+
+/** CHAT-9: a link from the babysitter's chat to a sub-agent's chat or a pull request. */
+function RefCard({ r }: { r: MessageRef }) {
+  if (r.kind === "agent")
+    return (
+      <a className="ref agent" href={`#/${encodeURIComponent(r.id)}`}>
+        <span>{r.label.startsWith("Verifier") ? "🔎" : "🛠"}</span>
+        <span className="ref-label">{r.label}</span>
+        <span className="ref-go">Open chat →</span>
+      </a>
+    );
+  const local = r.id.startsWith("/pr/");
+  return (
+    <a className="ref pr" href={local ? prHref(r.id) : r.id} target={local ? undefined : "_blank"} rel="noreferrer">
+      <span>⇄</span>
+      <span className="ref-label">{r.label}</span>
+      <span className="ref-go">{local ? "Open →" : "GitHub ↗"}</span>
+    </a>
   );
 }
 
 const parts = { Text, tools: { Fallback: Tool } };
 
-function UserMessage({ sub }: { sub: boolean }) {
+function ChapterText({ text }: TextMessagePartProps) {
+  return (
+    <div className="chapter" id={chapterId(text)}>
+      <span>{text}</span>
+    </div>
+  );
+}
+
+function SystemMessage() {
+  return (
+    <MessagePrimitive.Root className="msg system">
+      <MessagePrimitive.Parts components={{ Text: ChapterText }} />
+    </MessagePrimitive.Root>
+  );
+}
+
+function UserMessage({ sub, role }: { sub: boolean; role: string }) {
   return (
     <MessagePrimitive.Root className={`msg user${sub ? " prompt" : ""}`}>
-      {sub ? <div className="who">Babysitter → agent</div> : null}
+      <div className="who">{sub ? `Towercab → ${role}` : "You"}</div>
       <MessagePrimitive.Parts components={parts} />
     </MessagePrimitive.Root>
   );
 }
 
-function AssistantMessage() {
+function AssistantMessage({ who }: { who: string }) {
   return (
     <MessagePrimitive.Root className="msg agent">
+      <div className="who">{who}</div>
       <MessagePrimitive.Parts components={parts} />
     </MessagePrimitive.Root>
   );
 }
 
-export function Chat({ id, messages, running, readOnly }: { id: string; messages: Message[]; running: boolean; readOnly: boolean }) {
-  const runtime = useExternalStoreRuntime<Message>({
-    messages,
+/** CHAT-8: the chapters, to jump between. */
+function Chapters({ items }: { items: Item[] }) {
+  const list = items.filter((i): i is Extract<Item, { kind: "chapter" }> => i.kind === "chapter");
+  if (list.length < 2) return null;
+  return (
+    <nav className="toc" aria-label="Chapters">
+      {list.map((c) => (
+        <button
+          key={c.key}
+          type="button"
+          onClick={() => document.getElementById(chapterId(c.title))?.scrollIntoView({ behavior: "smooth", block: "start" })}
+        >
+          {c.title}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+export function Chat({
+  id,
+  messages,
+  running,
+  role,
+}: {
+  id: string;
+  messages: Message[];
+  running: boolean;
+  /** "babysitter", "builder" or "verifier". */
+  role: string;
+}) {
+  const readOnly = role !== "babysitter";
+  const items = useMemo(() => withChapters(messages), [messages]);
+  const runtime = useExternalStoreRuntime<Item>({
+    messages: items,
     convertMessage: convert,
     isRunning: running,
     isDisabled: readOnly,
@@ -83,23 +216,31 @@ export function Chat({ id, messages, running, readOnly }: { id: string; messages
       if (text) await post(`${agentUrl(id)}/message`, { text });
     },
   });
+  const who = role === "babysitter" ? "👶 Babysitter" : role === "builder" ? "🛠 Builder" : "🔎 Verifier";
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <ThreadPrimitive.Root className="thread">
+      <ThreadPrimitive.Root className={`thread ${readOnly ? "sub" : "main-chat"}`}>
+        <Chapters items={items} />
         <ThreadPrimitive.Viewport className="viewport">
           <ThreadPrimitive.Empty>
             <p className="empty">Nothing here yet.</p>
           </ThreadPrimitive.Empty>
           <ThreadPrimitive.Messages
-            components={{ UserMessage: () => <UserMessage sub={readOnly} />, AssistantMessage }}
+            components={{
+              UserMessage: () => <UserMessage sub={readOnly} role={role} />,
+              AssistantMessage: () => <AssistantMessage who={who} />,
+              SystemMessage,
+            }}
           />
-          {running ? <p className="typing">🤖 working…</p> : null}
+          {running ? <p className="typing">{who} is working…</p> : null}
         </ThreadPrimitive.Viewport>
         {readOnly ? (
-          <p className="readonly">You follow this agent here; talk to its babysitter to steer it.</p>
+          <p className="readonly">
+            You are reading the {role}'s own session. It is read-only: talk to its babysitter to steer it.
+          </p>
         ) : (
           <ComposerPrimitive.Root className="composer">
-            <ComposerPrimitive.Input className="input" placeholder="Write to the babysitter… (approve, ask for changes, ask anything)" autoFocus />
+            <ComposerPrimitive.Input className="input" placeholder="Write to the babysitter… (start, approve, ask for changes, ask anything)" autoFocus />
             <ComposerPrimitive.Send className="send">Send</ComposerPrimitive.Send>
           </ComposerPrimitive.Root>
         )}

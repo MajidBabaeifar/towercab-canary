@@ -58,7 +58,7 @@ export function tree(db: Db): TreeRepo[] {
               .filter((a) => a.babysitter === b.id && a.role !== "babysitter")
               .map((a) => ({
                 id: a.id,
-                label: `${a.role} · ${a.stage}${a.round ? ` · r${a.round}` : ""}`,
+                label: `${a.role === "builder" ? "Builder" : "Verifier"} · ${a.stage ? STAGE_LABEL[a.stage] : ""}${a.round ? ` · r${a.round}` : ""}`,
                 emoji: AGENT_EMOJI[a.status],
               })),
           })),
@@ -80,9 +80,10 @@ export interface Header {
   gate: string;
   note: string | null;
   track: { key: Stage; label: string; state: "done" | "current" | "todo" | "failed" }[];
-  prs: { stage: string; num: number; url: string; verdict: string; rounds: number }[];
+  prs: { key: string; stage: string; num: number; url: string; verdict: string | null; rounds: number }[];
+  held: boolean;
   /** For a sub-agent: what it is. */
-  agent: { id: string; role: string; stage: string | null; round: number; emoji: string } | null;
+  agent: { id: string; role: string; stage: string | null; round: number; emoji: string; status: string } | null;
 }
 
 const TRACK: Stage[] = ["intent", "spec", "plan", "build", "deploy", "watch", "done"];
@@ -113,8 +114,9 @@ export function header(db: Db, agentId: string): Header | null {
     next: b.next,
     gate: b.gate,
     note: b.note,
+    held: Boolean(b.held),
     track,
-    prs: Object.entries(b.prs).map(([stage, p]) => ({ stage: STAGE_LABEL[stage as Stage], ...p })),
-    agent: a.role === "babysitter" ? null : { id: a.id, role: a.role, stage: a.stage, round: a.round, emoji: AGENT_EMOJI[a.status] },
+    prs: Object.entries(b.prs).map(([stage, p]) => ({ key: stage, stage: STAGE_LABEL[stage as Stage], ...p })),
+    agent: a.role === "babysitter" ? null : { id: a.id, role: a.role, stage: a.stage, round: a.round, emoji: AGENT_EMOJI[a.status], status: a.status },
   };
 }

@@ -1,6 +1,6 @@
 # Specs
 
-Babysitter is a personal assistant that walks the owner's intents to production with agents, and
+Towercab is a personal assistant that walks the owner's intents to production with agents, and
 lets the owner follow and steer each one as a chat.
 
 | File | Prefix | Area |

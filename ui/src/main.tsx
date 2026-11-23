@@ -3,10 +3,12 @@ import { createRoot } from "react-dom/client";
 import { type AgentView, agentUrl, type TreeRepo, treeUrl, useJson, useVersion } from "./api.ts";
 import { Chat } from "./Chat.tsx";
 import { HeaderBar } from "./HeaderBar.tsx";
+import { PrView } from "./PrView.tsx";
 import { Tree } from "./Tree.tsx";
 import "./style.css";
 
 const fromHash = () => decodeURIComponent(location.hash.replace(/^#\/?/, "")) || null;
+const prOf = (cur: string | null) => (cur ? /^pr\/([^/]+)\/(\d+)$/.exec(cur) : null);
 
 function App() {
   const version = useVersion();
@@ -20,25 +22,28 @@ function App() {
     location.hash = `/${encodeURIComponent(id)}`;
   };
   const repos = useJson<TreeRepo[]>(treeUrl, version) ?? [];
-  const view = useJson<AgentView>(current ? agentUrl(current) : null, version);
+  const pr = prOf(current);
+  const view = useJson<AgentView>(current && !pr ? agentUrl(current) : null, version);
   const waiting = repos.reduce((n, r) => n + r.waiting, 0);
   useEffect(() => {
-    document.title = waiting ? `(${waiting}) Babysitter` : "Babysitter";
+    document.title = waiting ? `(${waiting}) Towercab` : "Towercab";
   }, [waiting]);
   return (
     <div className="app">
       <nav className="side" aria-label="Intents">
         <div className="side-head">
-          <span>Babysitter</span>
+          <span>Towercab</span>
           {waiting ? <span className="badge">👉 {waiting}</span> : null}
         </div>
         <Tree repos={repos} current={current} open={open} />
       </nav>
       <main className="main">
-        {view && current ? (
+        {pr ? (
+          <PrView repo={decodeURIComponent(pr[1]!)} num={Number(pr[2])} version={version} />
+        ) : view && current ? (
           <>
             <HeaderBar h={view.header} open={open} />
-            <Chat key={current} id={current} messages={view.messages} running={view.running} readOnly={Boolean(view.header.agent)} />
+            <Chat key={current} id={current} messages={view.messages} running={view.running} role={view.header.agent?.role ?? "babysitter"} />
           </>
         ) : (
           <div className="welcome">

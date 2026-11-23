@@ -53,3 +53,6 @@ export async function post(url: string, body: unknown = {}): Promise<void> {
 }
 
 export type { TreeRepo };
+
+/** CHAT-11: a local pull request (`/pr/<repo>/<num>`) opens inside the page. */
+export const prHref = (url: string) => `#${url}`;

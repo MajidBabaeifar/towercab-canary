@@ -38,7 +38,8 @@ export const STAGE_LABEL: Record<Stage, string> = {
 export interface PrInfo {
   num: number;
   url: string;
-  verdict: "pass" | "changes";
+  /** null for a pull request opened before this Towercab (imported). */
+  verdict: "pass" | "changes" | null;
   rounds: number;
 }
 
@@ -61,6 +62,8 @@ export interface Babysitter {
   watch_until: number | null;
   watch_next: number | null;
   note: string | null;
+  /** DEL-16: 1 while the babysitter waits for the owner to say "start" before it does anything. */
+  held: number;
   created: number;
   updated: number;
 }
@@ -77,8 +80,19 @@ export interface Agent {
 }
 
 export interface ChatTool {
+  id?: string;
   name: string;
   input: string;
+  /** What the tool answered, once it has. */
+  output?: string;
+}
+
+/** CHAT-9: a message can point at a sub-agent's chat or a pull request. */
+export interface MessageRef {
+  kind: "agent" | "pr";
+  /** The agent id, or the pull request's URL. */
+  id: string;
+  label: string;
 }
 
 export interface Message {
@@ -87,5 +101,8 @@ export interface Message {
   role: "user" | "assistant";
   text: string;
   tools: ChatTool[];
+  /** CHAT-8: the chapter it belongs to: a stage in a babysitter's chat, a round in a sub-agent's. */
+  chapter: string | null;
+  ref: MessageRef | null;
   at: number;
 }

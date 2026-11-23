@@ -16,23 +16,24 @@ const flag = (n: string) => {
   const i = args.indexOf(n);
   return i >= 0 ? args[i + 1] : undefined;
 };
-const file = flag("--config") ?? (existsSync("babysitter.config.json") ? "babysitter.config.json" : null);
+const file = flag("--config") ?? (existsSync("towercab.config.json") ? "towercab.config.json" : null);
 const cfg = loadConfig(file ? resolve(file) : null, {
   ...(args.includes("--fake") ? { fake: true } : {}),
   ...(flag("--port") ? { port: Number(flag("--port")) } : {}),
 });
-const db = new Db(join(cfg.dataDir, "babysitter.db"));
+const db = new Db(join(cfg.dataDir, "towercab.db"));
+const forge = new Forge(cfg.dataDir);
 const factory = new Factory({
   db,
   cfg,
-  forge: new Forge(cfg.dataDir),
+  forge,
   runner: cfg.fake ? new FakeRunner(undefined, 2500) : new SdkRunner(),
   intents: new IntentSource(cfg),
   log: (l) => console.log(`${new Date().toISOString()} ${l}`),
 });
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-serve({ db, factory, port: cfg.port, uiDir: join(root, "ui", "dist") });
-console.log(`Babysitter on http://127.0.0.1:${cfg.port}${cfg.fake ? " (fake agents)" : ""}, data in ${cfg.dataDir}`);
+serve({ db, factory, forge, port: cfg.port, uiDir: join(root, "ui", "dist") });
+console.log(`Towercab on http://127.0.0.1:${cfg.port}${cfg.fake ? " (fake agents)" : ""}, data in ${cfg.dataDir}`);
 
 const loop = () => factory.tick().catch((e: Error) => console.error(e.message));
 void loop();

@@ -1,6 +1,6 @@
 # Chat: the page
 
-**Status:** Built: CHAT-1..7 · **Prefix:** CHAT
+**Status:** Built: CHAT-1..11 · **Prefix:** CHAT
 
 ## Purpose
 
@@ -39,6 +39,31 @@ The page updates as agents work, without a reload.
 
 ### CHAT-7 · Local only
 The page is served on 127.0.0.1 only, with no login.
+
+### CHAT-8 · Chapters
+A chat is split into chapters, so the owner can tell what happened at each stage and jump to it.
+- A babysitter's messages carry the stage they were written in (Intent, Spec, Plan, Build & MR, Deploy, Watch,
+  Done); a builder's or verifier's carry their round (Round 1, Round 2…). A divider starts each chapter, and a
+  list at the top right jumps to them. A chapter met again (after the owner asked for changes) is numbered.
+- Verified by `tests/chat.test.ts`: "chat: babysitter messages fall in stage chapters, sub-agent messages in rounds".
+
+### CHAT-9 · The babysitter's chat links to its agents and pull requests
+Each time a builder or verifier works, and each time a pull request opens or merges, the babysitter says so with a link.
+- A message's `ref` is `{ kind: "agent" | "pr", id, label }`; it shows as a card: "Open chat →" for an agent,
+  "GitHub ↗" for a GitHub pull request, "Open →" for a local one.
+- Verified by `tests/chat.test.ts`: "chat: the babysitter links each builder, verifier round and pull request".
+
+### CHAT-10 · A sub-agent's chat is its whole session
+Opening a builder or verifier shows its own session: every prompt Towercab sent, every message, and every tool
+call with what the tool answered. It looks unlike a babysitter's chat (a banner says whose it is) and is read-only.
+- Tool answers are kept up to 4000 characters.
+- Verified by `tests/chat.test.ts`: "chat: a sub-agent's tool calls keep what they answered".
+
+### CHAT-11 · A local pull request has its own page
+In a local repo there is no GitHub page, so Towercab shows the pull request itself: title, state, branch, the
+verifier's report and the diff.
+- `GET /api/pr/<repo>/<num>`; the page route is `#/pr/<repo>/<num>`. The record is kept in `<data>/prs/<repo>/<num>.json`.
+- Verified by `tests/chat.test.ts`: "chat: a local pull request keeps its diff and the verifier's report".
 
 ## Out of scope
 
