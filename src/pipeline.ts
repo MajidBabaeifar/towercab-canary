@@ -8,6 +8,7 @@ import type { Db } from "./db.ts";
 import { Locks, sh } from "./exec.ts";
 import type { Forge } from "./forge.ts";
 import type { Intent, IntentSource } from "./intents.ts";
+import { type GitHubReader, parsePrUrl } from "./github.ts";
 import { intentId } from "./mapper.ts";
 import {
   type Agent,
@@ -48,8 +49,10 @@ const BABYSITTER_SYSTEM = `You are a babysitter in Towercab, the owner's softwar
 production: spec, plan, build and merge request, deploy, watch. You do no work yourself: builders and verifiers do
 it, and Towercab starts them for you. You talk with the owner: tell them where things stand in a few plain
 sentences, answer their questions, and act on their decisions with your tools (start, approve_gate,
-request_changes, retry, close). Only start, approve or request changes when the owner clearly asks for it. Each
-message from the owner ends with the current state; trust it over your memory.`;
+request_changes, fix_ci, retry, close). Only start, approve, request changes or fix CI when the owner clearly asks
+for it. You can read GitHub: github_pr shows a pull request's checks and the checks its base branch requires,
+github_log shows a failed job's log. Look before you answer a question about a pull request or CI; never guess.
+Each message from the owner ends with the current state; trust it over your memory.`;
 
 function stagePrompt(stage: WorkStage, intent: Intent, id: string): string {
   const what = {
@@ -70,6 +73,8 @@ export interface FactoryDeps {
   forge: Forge;
   runner: Runner;
   intents: IntentSource;
+  /** DEL-18: what the babysitter reads on GitHub. */
+  github?: GitHubReader;
   now?: () => number;
   log?: (line: string) => void;
 }
@@ -412,6 +417,71 @@ export class Factory {
       .join("\n");
   }
 
+  /** DEL-18: a pull request of this intent on GitHub (or the local page), for the babysitter. */
+  async readPr(id: string, which: string): Promise<string> {
+    const b = this.d.db.babysitter(id);
+    if (!b) return "No such intent.";
+    const urls = which.startsWith("http")
+      ? [which]
+      : Object.entries(b.prs)
+          .filter(([st]) => !which || st === which || STAGE_LABEL[st as WorkStage].toLowerCase().startsWith(which.toLowerCase()))
+          .map(([, p]) => p.url);
+    if (!urls.length) return "This intent has no pull request yet.";
+    const out: string[] = [];
+    for (const u of urls) {
+      if (!parsePrUrl(u)) {
+        const m = /^\/pr\/([^/]+)\/(\d+)$/.exec(u);
+        const p = m ? this.d.forge.localPr(decodeURIComponent(m[1]!), Number(m[2])) : null;
+        out.push(p ? `${p.title} (#${p.num}, local repo): ${p.state}. Local repos have no CI checks.` : `${u}: not found.`);
+      } else if (!this.d.github) out.push(`${u}: GitHub reading is off.`);
+      else out.push(`${u}\n${await this.d.github.pr(u).catch((e: Error) => `Couldn't read it: ${e.message}`)}`);
+    }
+    return out.join("\n\n");
+  }
+
+  /** DEL-19: the owner asks for a pull request's CI to be fixed: a builder works on that pull request's branch. */
+  fixCi(id: string, which: string, problem: string): string {
+    const b = this.d.db.babysitter(id);
+    if (!b) return "No such intent.";
+    const entry = Object.entries(b.prs).find(([st, p]) => st === which || p.url === which || STAGE_LABEL[st as WorkStage].toLowerCase().startsWith(which.toLowerCase()));
+    if (!entry) return `There is no ${which} pull request to fix.`;
+    const [stage, pr] = entry as [WorkStage, NonNullable<Babysitter["prs"][WorkStage]>];
+    const ref = parsePrUrl(pr.url);
+    const r = ref
+      ? this.d.cfg.repos.find((x) => x.github?.toLowerCase() === ref.repo.toLowerCase())
+      : this.d.cfg.repos.find((x) => pr.url.startsWith(`/pr/${encodeURIComponent(x.name)}/`));
+    if (!r) return `${ref?.repo ?? pr.url} is not a repo in the config, so no builder can work on it.`;
+    if (this.running.has(id)) return "Agents are already working on this intent; ask again when they're done.";
+    this.d.db.updateBabysitter(id, { status: "working", next: `A builder fixes the ${WORD[stage]} pull request's CI` }, this.now());
+    this.spawn(id, async () => {
+      const { db, forge } = this.d;
+      const branch = ref
+        ? ((await this.d.github?.head(pr.url)) ?? `tc/${id}-${stage}`)
+        : (forge.localPr(r.name, pr.num)?.branch ?? `tc/${id}-${stage}`);
+      const checks = await this.readPr(id, pr.url);
+      const builder = this.agentFor(db.babysitter(id)!, "builder", stage);
+      const round = (db.agent(builder.id)?.round ?? 0) + 1;
+      db.updateAgent(builder.id, { round });
+      this.say(id, `A builder is fixing the ${WORD[stage]} pull request's CI on its own branch.`, { kind: "agent", id: builder.id, label: `Builder · ${STAGE_LABEL[stage]} · CI fix` });
+      const wt = await forge.worktree(r, branch);
+      await this.turn(builder, round, {
+        cwd: wt,
+        system: BUILDER_SYSTEM,
+        prompt: `The CI of this pull request (${pr.url}) has a problem. Find out why and fix it on this branch. Use \`gh run view --log-failed\` when a job failed. If the fix belongs outside this pull request (a ruleset, a secret, another repo), change nothing and say exactly what the owner must do.\n\n# What the owner says\n\n${problem}\n\n# The checks now\n\n${checks}`,
+        fake: { stage, round, intent: id },
+      });
+      const changed = await forge.commit(r, wt, `fix(ci): ${b.title}`);
+      const last = db.messages(builder.id).filter((m) => m.role === "assistant" && m.text).at(-1)?.text ?? "";
+      if (changed) {
+        await forge.publish(r, wt, branch, `${STAGE_LABEL[stage]}: ${b.title}`, "", pr);
+        this.say(id, `Pushed a CI fix to the ${WORD[stage]} pull request; its checks run again now.\n\n${firstLine(last)}`, { kind: "pr", id: pr.url, label: `${STAGE_LABEL[stage]} #${pr.num}` });
+      } else this.say(id, `The builder changed nothing on the branch. What it found:\n\n${last}`, { kind: "agent", id: builder.id, label: `Builder · ${STAGE_LABEL[stage]} · CI fix` });
+      const now = db.babysitter(id)!;
+      db.updateBabysitter(id, { status: now.gate === "waiting" ? "owner" : now.held ? "waiting" : "working", next: now.gate === "waiting" ? `Approve the ${WORD[stage]} PR, or tell me what to change` : now.next }, this.now());
+    });
+    return `A builder is on it: it works on the ${WORD[stage]} pull request's branch and pushes the fix there.`;
+  }
+
   /** DEL-16: the owner lets a held babysitter go on. */
   start(id: string): string {
     const b = this.d.db.babysitter(id);
@@ -467,6 +537,19 @@ export class Factory {
       if (!b) throw new Error("No such intent.");
       const tools: OwnTool[] = [
         { name: "get_status", description: "Where the intent stands now.", args: [], handler: async () => this.statusText(db.babysitter(id)!) },
+        {
+          name: "github_pr",
+          description: "Read a pull request of this intent on GitHub: state, merge state, every check, and the checks its base branch requires (spotting ones that never report). pr: spec, plan, build, a pull request URL, or empty for all.",
+          args: ["pr"],
+          handler: async (a) => this.readPr(id, a.pr ?? ""),
+        },
+        { name: "github_log", description: "Read the failed steps' log of a GitHub Actions run or job, by its URL.", args: ["url"], handler: async (a) => this.d.github?.log(a.url ?? "") ?? "GitHub reading is off." },
+        {
+          name: "fix_ci",
+          description: "The owner asks for a pull request's failing or stuck CI to be fixed: a builder works on that pull request's branch and pushes. pr: spec, plan, build or its URL; problem: what is wrong, in the owner's words plus what you read.",
+          args: ["pr", "problem"],
+          handler: async (a) => this.fixCi(id, a.pr ?? "", a.problem ?? ""),
+        },
         { name: "start", description: "The owner lets a held intent go on: Towercab starts working on it.", args: [], handler: async () => this.start(id) },
         { name: "approve_gate", description: "The owner approves what waits at the gate: merge it and go on.", args: [], handler: async () => this.approve(id) },
         { name: "request_changes", description: "The owner asks for changes at the gate; feedback is their words.", args: ["feedback"], handler: async (a) => this.requestChanges(id, a.feedback ?? "") },

@@ -7,6 +7,7 @@ import { FakeRunner, SdkRunner } from "./agents.ts";
 import { loadConfig } from "./config.ts";
 import { Db } from "./db.ts";
 import { Forge } from "./forge.ts";
+import { GitHubReader } from "./github.ts";
 import { IntentSource } from "./intents.ts";
 import { Factory } from "./pipeline.ts";
 import { serve } from "./server.ts";
@@ -29,6 +30,7 @@ const factory = new Factory({
   forge,
   runner: cfg.fake ? new FakeRunner(undefined, 2500) : new SdkRunner(),
   intents: new IntentSource(cfg),
+  github: new GitHubReader(),
   log: (l) => console.log(`${new Date().toISOString()} ${l}`),
 });
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");

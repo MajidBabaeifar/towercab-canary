@@ -1,6 +1,6 @@
 # Delivery: from intent to production
 
-**Status:** Built: DEL-1..17 · **Prefix:** DEL
+**Status:** Built: DEL-1..19 · **Prefix:** DEL
 
 ## Purpose
 
@@ -125,6 +125,23 @@ The sidebar and header use a short name; when the intent has no `short`, Towerca
 - The first words of the title stand in at once (a leading product name dropped); then `titleModel` names it
   in 2–3 words in the background, one intent at a time. The fake runner keeps the stand-in.
 - Verified by `tests/mapper.test.ts` (the stand-in) and by hand against Claude.
+
+### DEL-18 · The babysitter reads GitHub
+The babysitter can look at its pull requests on GitHub before it answers: their checks, what the base branch
+requires, and a failed job's log. It never guesses about CI.
+- Tools: `github_pr` (`gh pr view` with state, merge state, review and every check, plus the required checks from
+  the branch's rulesets and classic protection) and `github_log` (`gh run view --log-failed`, last 150 lines).
+- A required check that no job reports is named as such ("Never reported"), with the note that the fix is on the
+  base branch, since GitHub shows it as a check that is still waiting.
+- Verified by `tests/github.test.ts`: "github: a required check that never reports is named, with where the fix belongs",
+  "github: the reader asks gh for the pull request and the branch rules".
+
+### DEL-19 · The owner can have a pull request's CI fixed
+When the owner asks, the babysitter sends a builder to the pull request's own branch to fix its CI, and the fix is pushed there.
+- Tool `fix_ci(pr, problem)`. The builder gets the problem and the current checks; it resumes the stage's builder
+  session. When the fix belongs outside the pull request (a ruleset, a secret), it changes nothing and says what the
+  owner must do. Works on a held intent; the gate and hold stay as they were.
+- Verified by `tests/github.test.ts`: "github: the babysitter reads its pull requests and can send a builder to fix CI".
 
 ## Out of scope
 

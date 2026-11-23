@@ -220,7 +220,8 @@ export class FakeRunner implements Runner {
     const say = spec.prompt.split("\n")[0] ?? "";
     const t = (n: string) => spec.tools?.find((x) => x.name === n);
     let text: string;
-    if (/^(start|take over|go ahead|begin)\b/i.test(say) && t("start")) text = await t("start")!.handler({});
+    if (/^fix\b/i.test(say) && t("fix_ci")) text = await t("fix_ci")!.handler({ pr: say.split(/\s+/)[1] ?? "", problem: say });
+    else if (/^(start|take over|go ahead|begin)\b/i.test(say) && t("start")) text = await t("start")!.handler({});
     else if (/^(approve|yes|ok|go)\b/i.test(say) && t("approve_gate")) text = await t("approve_gate")!.handler({});
     else if (/^change\b/i.test(say) && t("request_changes"))
       text = await t("request_changes")!.handler({ feedback: say.replace(/^change\s*/i, "") });
