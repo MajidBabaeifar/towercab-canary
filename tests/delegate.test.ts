@@ -67,3 +67,11 @@ test("investigate: the delegator asks a read-only investigator and gets its answ
   expect(w.db.agent("weather/investigate/investigator")!.round).toBe(2);
   expect(w.db.messages("weather").some((m) => m.ref?.label === "Investigator · question 2")).toBe(true);
 });
+
+test("agents: every session leaves out the owner's claude.ai connectors", async () => {
+  const { ISOLATED } = await import("../src/agents.ts");
+  expect(ISOLATED).toEqual({ strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } });
+  const src = (await import("node:fs")).readFileSync(new URL("../src/agents.ts", import.meta.url), "utf8");
+  // Both places that start a session spread it.
+  expect(src.match(/\.\.\.ISOLATED/g)).toHaveLength(2);
+});

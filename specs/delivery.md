@@ -1,6 +1,6 @@
 # Delivery: from intent to production
 
-**Status:** Built: DEL-1..22 · **Prefix:** DEL
+**Status:** Built: DEL-1..23 · **Prefix:** DEL
 
 ## Purpose
 
@@ -175,6 +175,15 @@ The agent that walks an intent and talks with the owner is called the delegator 
 - A database from before is carried over on start: table `babysitters` → `delegators`, column `agents.babysitter` →
   `delegator`, role `babysitter` → `delegator`.
 - Verified by hand against the running database.
+
+### DEL-23 · Agents get only Towercab's tools
+Every agent session (delegator, investigator, builder, verifier, the title namer) loads only the tools Towercab gives
+it, never the owner's own claude.ai connectors (Notion, Gmail, Railway, Render…).
+- Options `strictMcpConfig: true` and `settings: { disableClaudeAiConnectors: true }` on every `query`.
+- Why: without them each session carried about 250 connector tools, some 200k tokens on every turn (measured
+  2026-11-23: a builder's first turn wrote 208k tokens of context; with them, 8k), and access no agent needs.
+- Verified by `tests/delegate.test.ts`: "agents: every session leaves out the owner's claude.ai connectors", and by
+  hand: a session's init lists only its own tools and no MCP servers.
 
 ## Out of scope
 

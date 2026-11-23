@@ -114,12 +114,18 @@ function agentEnv(): Record<string, string> {
   return ghToken ? { ...env, GH_TOKEN: ghToken } : env;
 }
 
+/**
+ * DEL-23: agents get only Towercab's tools. Without this every session also loads the owner's claude.ai connectors
+ * (Notion, Gmail, Railway…): about 250 tool descriptions, some 200k tokens on every turn, and access no agent needs.
+ */
+export const ISOLATED = { strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } } as const;
+
 /** The real thing: one Claude Agent SDK session per agent, resumed between rounds. */
 export class SdkRunner implements Runner {
   async shortTitle(title: string, model: string): Promise<string> {
     const q = query({
       prompt: `Name this piece of work in 2 or 3 plain words, like "Dark mode" or "Login email bug". Answer with the words only.\n\n${title}`,
-      options: { model, tools: [], settingSources: [], maxTurns: 1 },
+      options: { model, tools: [], settingSources: [], maxTurns: 1, ...ISOLATED },
     });
     let out = "";
     for await (const m of q) if (m.type === "result" && m.subtype === "success") out = m.result;
@@ -148,6 +154,7 @@ export class SdkRunner implements Runner {
         cwd: spec.cwd,
         model: spec.model,
         env: agentEnv(),
+        ...ISOLATED,
         resume: spec.resume ?? undefined,
         systemPrompt:
           spec.role === "delegator" ? spec.system : { type: "preset", preset: "claude_code", append: spec.system },
