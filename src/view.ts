@@ -28,6 +28,13 @@ export interface TreeRepo {
   sections: TreeSection[];
 }
 
+/** A stage's label, or "Task 2" for delegated work. */
+export function stageName(s: string | null): string {
+  if (!s) return "";
+  const t = /^task-(\d+)$/.exec(s);
+  return t ? `Task ${t[1]}` : (STAGE_LABEL[s as Stage] ?? s);
+}
+
 const SECTION_LABEL: Record<Status, string> = { owner: "Waiting on you", working: "Working", waiting: "Waiting", done: "Done" };
 const ORDER: Status[] = ["owner", "working", "waiting", "done"];
 
@@ -58,7 +65,7 @@ export function tree(db: Db): TreeRepo[] {
               .filter((a) => a.babysitter === b.id && a.role !== "babysitter")
               .map((a) => ({
                 id: a.id,
-                label: `${a.role === "builder" ? "Builder" : "Verifier"} · ${a.stage ? STAGE_LABEL[a.stage] : ""}${a.round ? ` · r${a.round}` : ""}`,
+                label: `${a.role === "builder" ? "Builder" : "Verifier"} · ${stageName(a.stage)}${a.round ? ` · r${a.round}` : ""}`,
                 emoji: AGENT_EMOJI[a.status],
               })),
           })),
@@ -116,7 +123,11 @@ export function header(db: Db, agentId: string): Header | null {
     note: b.note,
     held: Boolean(b.held),
     track,
-    prs: Object.entries(b.prs).map(([stage, p]) => ({ key: stage, stage: STAGE_LABEL[stage as Stage], ...p })),
-    agent: a.role === "babysitter" ? null : { id: a.id, role: a.role, stage: a.stage, round: a.round, emoji: AGENT_EMOJI[a.status], status: a.status },
+    prs: [
+      ...Object.entries(b.prs).map(([stage, p]) => ({ key: stage, stage: STAGE_LABEL[stage as Stage], ...p })),
+      // DEL-20: delegated tasks' pull requests, after the intent's own.
+      ...b.tasks.flatMap((t) => (t.pr ? [{ key: `task-${t.n}`, stage: `Task ${t.n}${t.status === "merged" ? " (merged)" : ""}`, ...t.pr }] : [])),
+    ],
+    agent: a.role === "babysitter" ? null : { id: a.id, role: a.role, stage: stageName(a.stage), round: a.round, emoji: AGENT_EMOJI[a.status], status: a.status },
   };
 }

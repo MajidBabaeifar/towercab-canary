@@ -1,6 +1,6 @@
 # Delivery: from intent to production
 
-**Status:** Built: DEL-1..19 · **Prefix:** DEL
+**Status:** Built: DEL-1..21 · **Prefix:** DEL
 
 ## Purpose
 
@@ -142,6 +142,24 @@ When the owner asks, the babysitter sends a builder to the pull request's own br
   session. When the fix belongs outside the pull request (a ruleset, a secret), it changes nothing and says what the
   owner must do. Works on a held intent; the gate and hold stay as they were.
 - Verified by `tests/github.test.ts`: "github: the babysitter reads its pull requests and can send a builder to fix CI".
+
+### DEL-20 · The babysitter delegates any other work
+Anything the owner wants done outside the intent's own stages (a CI workflow, a fix on main, a GitHub setting such as
+a ruleset) the babysitter hands to a builder, checked by a verifier, in any configured repo.
+- Tool `delegate(repo, task)`: task n runs on branch `tc/<intent>-task<n>` with builder and verifier rounds
+  (agents `<intent>/task-<n>/builder|verifier`). Changed files open a pull request with the verifier's report; a
+  change only on GitHub (a setting) opens none. `merge_task(n)` merges the pull request when the owner says so.
+  The intent's own stage, gate and hold stay as they were. Tasks' pull requests show in the header.
+- Verified by `tests/delegate.test.ts`: "delegate: a builder does side work in its own pull request, merged when the owner says".
+
+### DEL-21 · The babysitter reads everything and changes nothing itself
+The babysitter can read any file, GitHub through `gh`, git and the web, so it can decide well what to hand over; every
+change goes through a builder.
+- Babysitter tools: Read, Glob, Grep, Bash, WebFetch, WebSearch and its own. Bash runs in the SDK sandbox (writes only
+  in `<data>/scratch/<intent>`; network to GitHub and package registries), and commands that change things (`gh pr
+  merge`, `gh api -X PUT`, `git push`, `rm`, a redirect to a file…) are refused with "hand it to a builder".
+- Builders' sandbox may reach the same hosts, so they can use `gh` and install packages.
+- Verified by `tests/delegate.test.ts`: "access: the babysitter reads freely but every change is refused".
 
 ## Out of scope
 

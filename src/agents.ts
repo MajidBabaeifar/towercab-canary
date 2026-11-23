@@ -71,6 +71,29 @@ const brief = (input: unknown): string => {
   return s.length > 300 ? `${s.slice(0, 300)}…` : s;
 };
 
+/** Hosts sandboxed commands may reach: GitHub, and the package registries builds need. */
+export const NETWORK = [
+  "github.com", "api.github.com", "*.githubusercontent.com", "ghcr.io",
+  "registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "crates.io", "static.crates.io", "index.crates.io", "proxy.golang.org",
+];
+
+/**
+ * DEL-21: a command that changes something (on GitHub, in git, on disk outside the babysitter's folder).
+ * The babysitter reads freely but hands every change to a builder.
+ */
+export function isWriteCommand(cmd: string): boolean {
+  const c = ` ${cmd.replace(/\s+/g, " ")} `;
+  return (
+    / gh (pr|issue) (create|edit|close|reopen|merge|comment|review|ready|lock|unlock|delete|update-branch)\b/.test(c) ||
+    / gh (repo|release|label|secret|variable|workflow|run|ruleset|gist|project) (create|edit|delete|rename|archive|set|remove|enable|disable|run|rerun|cancel|fork|sync|upload|clone)\b/.test(c) ||
+    / gh api .*(-X|--method) ?(POST|PUT|PATCH|DELETE)\b/i.test(c) ||
+    / gh api .*( -f | -F | --field | --raw-field | --input )/.test(c) ||
+    / git (push|commit|merge|rebase|reset|tag|branch -[dD]|checkout|switch|stash|cherry-pick|revert|am|apply)\b/.test(c) ||
+    /(^|[;&|] *| )(rm|mv|cp|tee|chmod|chown|truncate|dd|kill|pkill|systemctl|docker|ssh|scp|curl .*-X ?(POST|PUT|PATCH|DELETE))\b/.test(c) ||
+    /[^>]>{1,2} *[^&\s]/.test(c.replace(/\d?>&\d|\d?>\s*\/dev\/null/g, ""))
+  );
+}
+
 const inside = (cwd: string, p: unknown) => typeof p === "string" && !relative(cwd, resolve(cwd, p)).startsWith("..");
 
 /** The real thing: one Claude Agent SDK session per agent, resumed between rounds. */
@@ -111,13 +134,23 @@ export class SdkRunner implements Runner {
           spec.role === "babysitter" ? spec.system : { type: "preset", preset: "claude_code", append: spec.system },
         settingSources: spec.role === "babysitter" ? [] : ["project"],
         ...(spec.role === "babysitter"
-          ? { tools: [], allowedTools: ownTools.map((t) => `mcp__bs__${t.name}`) }
+          ? {
+              // DEL-21: reads anything; every change is delegated.
+              tools: ["Read", "Glob", "Grep", "Bash", "WebFetch", "WebSearch"],
+              allowedTools: [...ownTools.map((t) => `mcp__bs__${t.name}`), "Read", "Glob", "Grep", "WebFetch", "WebSearch"],
+              sandbox: { enabled: true, autoAllowBashIfSandboxed: false, network: { allowedDomains: NETWORK } },
+              canUseTool: async (name: string, input: Record<string, unknown>) => {
+                if (name === "Bash" && isWriteCommand(String(input.command ?? "")))
+                  return { behavior: "deny" as const, message: "You change nothing yourself: hand it to a builder with delegate (or fix_ci, approve_gate)." };
+                return { behavior: "allow" as const, updatedInput: input };
+              },
+            }
           : {
               tools: builder
                 ? ["Read", "Edit", "Write", "Glob", "Grep", "Bash", "TodoWrite"]
                 : ["Read", "Glob", "Grep", "Bash"],
               // DEL-5: the builder edits only inside its worktree; commands run in the SDK's sandbox.
-              sandbox: { enabled: true, autoAllowBashIfSandboxed: true },
+              sandbox: { enabled: true, autoAllowBashIfSandboxed: true, network: { allowedDomains: NETWORK } },
               canUseTool: async (name: string, input: Record<string, unknown>) => {
                 if (["Edit", "Write"].includes(name) && !(builder && inside(spec.cwd, input.file_path)))
                   return { behavior: "deny" as const, message: "Only files inside your worktree may be changed." };
@@ -220,7 +253,11 @@ export class FakeRunner implements Runner {
     const say = spec.prompt.split("\n")[0] ?? "";
     const t = (n: string) => spec.tools?.find((x) => x.name === n);
     let text: string;
-    if (/^fix\b/i.test(say) && t("fix_ci")) text = await t("fix_ci")!.handler({ pr: say.split(/\s+/)[1] ?? "", problem: say });
+    const del = /^delegate (\S+?):?\s+(.+)$/i.exec(say);
+    const mt = /^merge task (\d+)/i.exec(say);
+    if (del && t("delegate")) text = await t("delegate")!.handler({ repo: del[1]!, task: del[2]! });
+    else if (mt && t("merge_task")) text = await t("merge_task")!.handler({ task: mt[1]! });
+    else if (/^fix\b/i.test(say) && t("fix_ci")) text = await t("fix_ci")!.handler({ pr: say.split(/\s+/)[1] ?? "", problem: say });
     else if (/^(start|take over|go ahead|begin)\b/i.test(say) && t("start")) text = await t("start")!.handler({});
     else if (/^(approve|yes|ok|go)\b/i.test(say) && t("approve_gate")) text = await t("approve_gate")!.handler({});
     else if (/^change\b/i.test(say) && t("request_changes"))

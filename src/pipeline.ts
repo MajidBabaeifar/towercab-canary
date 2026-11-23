@@ -1,6 +1,7 @@
 // DEL-2..12: the babysitters. Each walks one intent from spec to production, starting a builder and a
 // verifier at each work stage and stopping at the gates its autonomy leaves to the owner.
 
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fallbackShort, type OwnTool, type Runner, type RunSpec } from "./agents.ts";
 import type { Config, RepoConfig } from "./config.ts";
@@ -14,6 +15,7 @@ import {
   type Agent,
   type Babysitter,
   type MessageRef,
+  type Task,
   GATE_OF,
   NEXT_OF,
   needsOwner,
@@ -45,13 +47,26 @@ Read the change with \`git diff origin/BASE...HEAD\` and the files it touches. P
 correctly serves the intent; otherwise give concrete findings the builder can act on. Do not change files.
 "report" is for the owner: what you checked over all rounds so far, what changed between rounds, and your verdict.`;
 
+const TASK_SYSTEM = `You are a builder in Towercab, doing one task the owner asked for. You work in the current
+folder, a git worktree of the repo on its own branch: leave file changes here; Towercab commits them and opens the
+pull request. When the task is a GitHub setting (a ruleset, branch protection, a label), make it with \`gh\`
+and say exactly what you changed. A verifier checks your work and may send findings back; fix them all.`;
+
 const BABYSITTER_SYSTEM = `You are a babysitter in Towercab, the owner's software factory. You walk one intent to
-production: spec, plan, build and merge request, deploy, watch. You do no work yourself: builders and verifiers do
-it, and Towercab starts them for you. You talk with the owner: tell them where things stand in a few plain
-sentences, answer their questions, and act on their decisions with your tools (start, approve_gate,
-request_changes, fix_ci, retry, close). Only start, approve, request changes or fix CI when the owner clearly asks
-for it. You can read GitHub: github_pr shows a pull request's checks and the checks its base branch requires,
-github_log shows a failed job's log. Look before you answer a question about a pull request or CI; never guess.
+production: spec, plan, build and merge request, deploy, watch. You talk with the owner: tell them where things
+stand in a few plain sentences, answer their questions, and act on their decisions with your tools.
+
+You may read anything you need: files anywhere (Read, Glob, Grep), GitHub through \`gh\` in Bash (pull requests,
+checks, logs, workflows, rulesets, settings), git, and the web. Towercab's clones of the configured repos are under
+REPOS. github_pr and github_log summarise a pull request's checks and a failed job's log. Look before you answer;
+never guess.
+
+You change nothing yourself: commands that change things are refused. You delegate. The intent's own stages go
+through start, approve_gate and request_changes; a pull request's CI through fix_ci; anything else, in any
+configured repo (a workflow, a fix on main, a GitHub setting such as a ruleset, which the builder changes with
+\`gh\`), through delegate, with a complete brief of what to do and why. A delegated task opens its own pull request
+when it changes files; merge_task merges it when the owner says so. Only start, approve, request changes, fix CI,
+delegate or merge when the owner clearly asks for it, and say first what you will hand over.
 Each message from the owner ends with the current state; trust it over your memory.`;
 
 function stagePrompt(stage: WorkStage, intent: Intent, id: string): string {
@@ -158,6 +173,7 @@ export class Factory {
       next: "Starting the spec",
       session: null,
       prs: im?.prs ?? {},
+      tasks: [],
       feedback: null,
       watch_until: null,
       watch_next: null,
@@ -236,7 +252,7 @@ export class Factory {
     else if (b.stage === "watch" && (b.watch_next ?? 0) <= this.now()) this.spawn(b.id, () => this.watch(b.id));
   }
 
-  private agentFor(b: Babysitter, role: Role, stage: WorkStage): Agent {
+  private agentFor(b: Babysitter, role: Role, stage: WorkStage | `task-${number}`): Agent {
     const db = this.d.db;
     const found = db.agentFor(b.id, role, stage);
     if (found) return found;
@@ -482,6 +498,118 @@ export class Factory {
     return `A builder is on it: it works on the ${WORD[stage]} pull request's branch and pushes the fix there.`;
   }
 
+  private repoNamed(name: string): RepoConfig | undefined {
+    const n = name.toLowerCase().replace(/^https:\/\/github\.com\//, "");
+    return this.d.cfg.repos.find((r) => r.name.toLowerCase() === n || r.github?.toLowerCase() === n);
+  }
+
+  private setTask(id: string, n: number, patch: Partial<Task>) {
+    const b = this.d.db.babysitter(id)!;
+    this.d.db.updateBabysitter(id, { tasks: b.tasks.map((t) => (t.n === n ? { ...t, ...patch } : t)) }, this.now());
+  }
+
+  /** DEL-20: the babysitter hands side work to a builder and a verifier, in its own branch and pull request. */
+  delegate(id: string, repoName: string, text: string): string {
+    const b = this.d.db.babysitter(id);
+    if (!b) return "No such intent.";
+    const r = this.repoNamed(repoName);
+    if (!r) return `"${repoName}" is not a repo in the config (${this.d.cfg.repos.map((x) => x.name).join(", ")}).`;
+    if (!text.trim()) return "Give the builder a brief: what to do and why.";
+    if (this.running.has(id)) return "Agents are already working on this intent; ask again when they're done.";
+    const n = b.tasks.length + 1;
+    const title = firstLine(text).replace(/[.:]$/, "").slice(0, 72);
+    const task: Task = { n, repo: r.name, title, text, branch: `tc/${id}-task${n}`, pr: null, status: "working" };
+    this.d.db.updateBabysitter(id, { tasks: [...b.tasks, task], status: "working", next: `Task ${n}: a builder works in ${r.name}` }, this.now());
+    this.spawn(id, () => this.runTask(id, n));
+    return `Task ${n} handed to a builder in ${r.name}: ${title}. A verifier checks it before you see it.`;
+  }
+
+  private async runTask(id: string, n: number): Promise<void> {
+    const { db, cfg, forge } = this.d;
+    const b = db.babysitter(id)!;
+    const t = b.tasks.find((x) => x.n === n)!;
+    const r = this.repoNamed(t.repo)!;
+    const key = `task-${n}` as const;
+    const label = `Task ${n}`;
+    const builder = this.agentFor(b, "builder", key);
+    const verifier = this.agentFor(b, "verifier", key);
+    try {
+      const wt = await forge.worktree(r, t.branch);
+      let findings = "";
+      let verdict: "pass" | "changes" = "changes";
+      let report = "";
+      let round = 1;
+      let changed = false;
+      for (round = 1; round <= cfg.maxRounds; round++) {
+        db.updateAgent(builder.id, { round });
+        db.updateAgent(verifier.id, { round });
+        this.say(id, round === 1 ? `${label}: the builder starts in ${r.name}.` : `${label}, round ${round}: the builder fixes what the verifier found.`, { kind: "agent", id: builder.id, label: `Builder · ${label} · round ${round}` });
+        await this.turn(builder, round, {
+          cwd: wt,
+          system: TASK_SYSTEM,
+          prompt: round === 1 ? `${t.text}\n\n(Intent this belongs to: ${b.title}.)` : `The verifier found these problems. Fix them all:\n\n${findings}`,
+          fake: { stage: "task", round, intent: `${id}-task${n}` },
+        });
+        changed = await forge.commit(r, wt, `${t.title} (round ${round})`);
+        const res = await this.turn(verifier, round, {
+          cwd: wt,
+          system: VERIFIER_SYSTEM.replace("BASE", forge.base(r)),
+          prompt: `Round ${round}. Check that this task is done fully and correctly${changed ? "" : " (the builder changed no files; check what it did with gh or other tools)"}.\n\n# The task\n\n${t.text}`,
+          schema: VERDICT_SCHEMA,
+          fake: { stage: "task", round, intent: `${id}-task${n}` },
+        });
+        const out = (res.structured ?? safeJson(res.text)) as { verdict?: string; findings?: string; report?: string } | null;
+        verdict = out?.verdict === "pass" ? "pass" : "changes";
+        findings = out?.findings || res.text;
+        report = out?.report || res.text;
+        this.say(id, verdict === "pass" ? `${label}, round ${round}: the verifier passed it.` : `${label}, round ${round}: the verifier wants changes. ${firstLine(findings)}`, { kind: "agent", id: verifier.id, label: `Verifier · ${label} · round ${round}` });
+        if (verdict === "pass") break;
+      }
+      round = Math.min(round, cfg.maxRounds);
+      for (const a of [builder, verifier]) db.updateAgent(a.id, { status: "finished" });
+      if (!changed) {
+        this.setTask(id, n, { status: "done" });
+        this.say(id, `${label} needed no pull request: nothing in the repo's files changed. The verifier ${verdict === "pass" ? "passed it" : "still has findings"}:\n\n${report}`);
+      } else {
+        const pr = await forge.publish(r, wt, t.branch, t.title, `${t.text}\n\nDelegated by Towercab for the intent "${b.title}".`, null);
+        await forge.comment(r, pr, `**Verifier report** (${round} round${round > 1 ? "s" : ""}, verdict: **${verdict}**)\n\n${report}`);
+        this.setTask(id, n, { status: "waiting", pr: { num: pr.num, url: pr.url, verdict, rounds: round } });
+        this.say(id, `${label} is ready in ${r.name}${verdict === "pass" ? "" : ", though the verifier still has findings"}. Tell me to merge it, or what to change.\n\n${report}`, { kind: "pr", id: pr.url, label: `${label} · ${r.name} #${pr.num}` });
+      }
+    } catch (e) {
+      this.setTask(id, n, { status: "failed" });
+      for (const a of [builder, verifier]) if (db.agent(a.id)?.status === "running") db.updateAgent(a.id, { status: "failed" });
+      this.say(id, `${label} failed: ${(e as Error).message}`);
+    }
+    this.settleStatus(id);
+  }
+
+  /** After side work: back to what the intent itself waits on. */
+  private settleStatus(id: string) {
+    const b = this.d.db.babysitter(id)!;
+    const waitingTask = b.tasks.some((t) => t.status === "waiting");
+    const status = b.gate === "waiting" || waitingTask ? "owner" : b.held ? "waiting" : b.status === "working" && !this.running.has(id) ? "waiting" : b.status;
+    const next = b.gate === "waiting" ? `Approve the ${b.stage}, or tell me what to change` : waitingTask ? "Merge the task's pull request, or tell me what to change" : b.next;
+    this.d.db.updateBabysitter(id, { status, next }, this.now());
+  }
+
+  /** DEL-20: the owner merges a delegated task's pull request. */
+  mergeTask(id: string, n: number): string {
+    const b = this.d.db.babysitter(id);
+    const t = b?.tasks.find((x) => x.n === n);
+    if (!b || !t) return `There is no task ${n}.`;
+    if (t.status !== "waiting" || !t.pr) return `Task ${n} has no pull request waiting to merge.`;
+    if (this.running.has(id)) return "Agents are still working on this intent; ask again when they're done.";
+    const pr = t.pr;
+    this.spawn(id, async () => {
+      await this.d.forge.merge(this.repoNamed(t.repo)!, pr, t.branch, t.title);
+      this.setTask(id, n, { status: "merged" });
+      this.say(id, `Merged task ${n}.`, { kind: "pr", id: pr.url, label: `Task ${n} · ${t.repo} #${pr.num}` });
+      this.settleStatus(id);
+    });
+    return `Merging task ${n}.`;
+  }
+
   /** DEL-16: the owner lets a held babysitter go on. */
   start(id: string): string {
     const b = this.d.db.babysitter(id);
@@ -550,6 +678,13 @@ export class Factory {
           args: ["pr", "problem"],
           handler: async (a) => this.fixCi(id, a.pr ?? "", a.problem ?? ""),
         },
+        {
+          name: "delegate",
+          description: "Hand a piece of work to a builder (checked by a verifier) in one configured repo: anything outside this intent's own stages, such as a CI workflow, a fix on main, or a GitHub setting like a ruleset (the builder changes it with gh). repo: its name in the config or owner/name; task: the full brief.",
+          args: ["repo", "task"],
+          handler: async (a) => this.delegate(id, a.repo ?? "", a.task ?? ""),
+        },
+        { name: "merge_task", description: "The owner says to merge a delegated task's pull request. task: its number.", args: ["task"], handler: async (a) => this.mergeTask(id, Number(a.task)) },
         { name: "start", description: "The owner lets a held intent go on: Towercab starts working on it.", args: [], handler: async () => this.start(id) },
         { name: "approve_gate", description: "The owner approves what waits at the gate: merge it and go on.", args: [], handler: async () => this.approve(id) },
         { name: "request_changes", description: "The owner asks for changes at the gate; feedback is their words.", args: ["feedback"], handler: async (a) => this.requestChanges(id, a.feedback ?? "") },
@@ -561,8 +696,8 @@ export class Factory {
         const res = await this.d.runner.run(
           {
             role: "babysitter",
-            cwd: join(this.d.cfg.dataDir),
-            system: BABYSITTER_SYSTEM,
+            cwd: scratch(this.d.cfg.dataDir, id),
+            system: BABYSITTER_SYSTEM.replace("REPOS", `${join(this.d.cfg.dataDir, "repos")} (${this.d.cfg.repos.map((r) => `${r.name} = ${r.github ?? r.path}`).join(", ")})`),
             prompt: `${text}\n\n<state>\n${this.statusText(b)}\n</state>`,
             resume: b.session,
             model: this.d.cfg.model,
@@ -587,6 +722,13 @@ function safeJson(s: string): unknown {
   } catch {
     return null;
   }
+}
+
+/** The babysitter's own folder: where its commands may write. */
+function scratch(dataDir: string, id: string): string {
+  const d = join(dataDir, "scratch", id.replace(/[^\w.-]/g, "_"));
+  mkdirSync(d, { recursive: true });
+  return d;
 }
 
 const firstLine = (s: string) => {

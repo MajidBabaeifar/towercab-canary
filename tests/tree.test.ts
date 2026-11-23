@@ -29,5 +29,5 @@ test("the header shows the stage track, the next step and the PRs", async () => 
   ]);
   expect(h).toMatchObject({ repo: "app", autonomy: 2, gate: "waiting", next: expect.stringMatching(/Approve the plan/) });
   expect(h.prs.map((p) => p.stage)).toEqual(["Spec", "Plan"]);
-  expect(header(w.db, "weather/spec/builder")!.agent).toMatchObject({ role: "builder", stage: "spec" });
+  expect(header(w.db, "weather/spec/builder")!.agent).toMatchObject({ role: "builder", stage: "Spec" });
 });

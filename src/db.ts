@@ -10,7 +10,7 @@ const SCHEMA = `
 CREATE TABLE IF NOT EXISTS babysitters (
   id TEXT PRIMARY KEY, intent_path TEXT UNIQUE, repo TEXT, title TEXT, short TEXT, kind TEXT,
   autonomy INTEGER, stage TEXT, status TEXT, gate TEXT, next TEXT, session TEXT, prs TEXT,
-  feedback TEXT, watch_until INTEGER, watch_next INTEGER, note TEXT, held INTEGER DEFAULT 0, created INTEGER, updated INTEGER);
+  feedback TEXT, watch_until INTEGER, watch_next INTEGER, note TEXT, held INTEGER DEFAULT 0, tasks TEXT DEFAULT '[]', created INTEGER, updated INTEGER);
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY, babysitter TEXT, role TEXT, stage TEXT, round INTEGER, status TEXT,
   session TEXT, created INTEGER);
@@ -34,6 +34,7 @@ export class Db {
     const has = (t: string, c: string) =>
       (this.sql.prepare(`PRAGMA table_info(${t})`).all() as Row[]).some((r) => r.name === c);
     if (!has("babysitters", "held")) this.sql.exec("ALTER TABLE babysitters ADD COLUMN held INTEGER DEFAULT 0");
+    if (!has("babysitters", "tasks")) this.sql.exec("ALTER TABLE babysitters ADD COLUMN tasks TEXT DEFAULT '[]'");
     if (!has("messages", "chapter")) this.sql.exec("ALTER TABLE messages ADD COLUMN chapter TEXT");
     if (!has("messages", "ref")) this.sql.exec("ALTER TABLE messages ADD COLUMN ref TEXT");
   }
@@ -58,7 +59,7 @@ export class Db {
   }
 
   private toBabysitter(r: Row): Babysitter {
-    return { ...(r as unknown as Babysitter), prs: JSON.parse(String(r.prs ?? "{}")) };
+    return { ...(r as unknown as Babysitter), prs: JSON.parse(String(r.prs ?? "{}")), tasks: JSON.parse(String(r.tasks ?? "[]")) };
   }
   babysitters(): Babysitter[] {
     return (this.sql.prepare("SELECT * FROM babysitters ORDER BY created").all() as Row[]).map((r) =>
@@ -73,12 +74,12 @@ export class Db {
     this.sql
       .prepare(
         `INSERT INTO babysitters (id, intent_path, repo, title, short, kind, autonomy, stage, status, gate, next,
-         session, prs, feedback, watch_until, watch_next, note, held, created, updated)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         session, prs, feedback, watch_until, watch_next, note, held, tasks, created, updated)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         b.id, b.intent_path, b.repo, b.title, b.short, b.kind, b.autonomy, b.stage, b.status, b.gate, b.next,
-        b.session, JSON.stringify(b.prs), b.feedback, b.watch_until, b.watch_next, b.note, b.held, b.created, b.updated,
+        b.session, JSON.stringify(b.prs), b.feedback, b.watch_until, b.watch_next, b.note, b.held, JSON.stringify(b.tasks ?? []), b.created, b.updated,
       );
     this.insertAgent({ id: b.id, babysitter: b.id, role: "babysitter", stage: null, round: 0, status: "idle", session: null, created: b.created });
     this.changed(b.id);
@@ -88,7 +89,7 @@ export class Db {
     if (!cols.length) return;
     const vals = cols.map((k) => {
       const v = (patch as Row)[k];
-      return k === "prs" ? JSON.stringify(v) : (v as string | number | null);
+      return k === "prs" || k === "tasks" ? JSON.stringify(v) : (v as string | number | null);
     });
     this.sql
       .prepare(`UPDATE babysitters SET ${cols.map((c) => `${c} = ?`).join(", ")}, updated = ? WHERE id = ?`)
@@ -120,7 +121,7 @@ export class Db {
     this.changed(a.babysitter);
   }
   /** The builder or verifier of a babysitter's stage, if one was started. */
-  agentFor(babysitter: string, role: Role, stage: Stage): Agent | null {
+  agentFor(babysitter: string, role: Role, stage: Stage | string): Agent | null {
     return (
       (this.sql
         .prepare("SELECT * FROM agents WHERE babysitter = ? AND role = ? AND stage = ? ORDER BY created DESC, rowid DESC LIMIT 1")

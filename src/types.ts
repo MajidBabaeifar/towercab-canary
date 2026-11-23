@@ -62,17 +62,31 @@ export interface Babysitter {
   watch_until: number | null;
   watch_next: number | null;
   note: string | null;
+  /** DEL-20: side work the babysitter delegated, in any configured repo. */
+  tasks: Task[];
   /** DEL-16: 1 while the babysitter waits for the owner to say "start" before it does anything. */
   held: number;
   created: number;
   updated: number;
 }
 
+/** DEL-20: a piece of work the babysitter handed to a builder outside the intent's own stages. */
+export interface Task {
+  n: number;
+  repo: string;
+  title: string;
+  text: string;
+  branch: string;
+  pr: PrInfo | null;
+  status: "working" | "waiting" | "merged" | "done" | "failed";
+}
+
 export interface Agent {
   id: string;
   babysitter: string;
   role: Role;
-  stage: Stage | null;
+  /** A stage, or `task-<n>` for delegated work. */
+  stage: string | null;
   round: number;
   status: AgentStatus;
   session: string | null;
