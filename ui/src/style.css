@@ -155,3 +155,15 @@ a { color: var(--accent); }
 .dl.hunk { color: var(--accent); }
 .dl.file { font-weight: 700; background: var(--panel); border-top: 1px solid var(--line); padding: 4px 10px; }
 .dl.meta { color: var(--muted); }
+
+/* DEL-25: connector requests and permits. */
+.side-link { text-transform: none; letter-spacing: 0; font-size: 12px; text-decoration: none; margin-left: auto; margin-right: 8px; }
+.ref.request { max-width: 620px; flex-wrap: wrap; }
+.ref.request.pending { border-color: var(--warn); }
+.writes { color: var(--bad); }
+.req-actions { display: flex; gap: 6px; }
+.allow, .deny { border-radius: 6px; padding: 2px 12px; font-weight: 600; font-size: 12px; }
+.allow { background: var(--ok); color: #fff; }
+.deny { border: 1px solid var(--line); }
+.permits { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.permits li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; }

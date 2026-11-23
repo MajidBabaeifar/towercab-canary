@@ -93,6 +93,31 @@ export interface Agent {
   created: number;
 }
 
+/** DEL-24: an agent's request for a connector's tools. */
+export interface ConnectorRequest {
+  id: number;
+  delegator: string;
+  agent: string;
+  role: Role;
+  connector: string;
+  tools: string[];
+  why: string;
+  /** Tools among them that change things (only builders may ask for those). */
+  writes: string[];
+  status: "pending" | "allowed" | "denied";
+  /** Told to the agent: a denied request is told on its next turn (DEL-25). */
+  told: number;
+  at: number;
+}
+
+/** DEL-25: a tool of a connector the owner allowed for a role. */
+export interface Permit {
+  role: Role;
+  connector: string;
+  tool: string;
+  at: number;
+}
+
 export interface ChatTool {
   id?: string;
   name: string;
@@ -103,8 +128,8 @@ export interface ChatTool {
 
 /** CHAT-9: a message can point at a sub-agent's chat or a pull request. */
 export interface MessageRef {
-  kind: "agent" | "pr";
-  /** The agent id, or the pull request's URL. */
+  kind: "agent" | "pr" | "request";
+  /** The agent id, the pull request's URL, or the request's id. */
   id: string;
   label: string;
 }

@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import type { Db } from "./db.ts";
+import type { ConnectorCatalog } from "./connectors.ts";
 import type { Forge } from "./forge.ts";
 import type { Factory } from "./pipeline.ts";
 import { header, tree } from "./view.ts";
@@ -27,7 +28,7 @@ async function body(req: IncomingMessage): Promise<Record<string, string>> {
   return s ? (JSON.parse(s) as Record<string, string>) : {};
 }
 
-export function serve(d: { db: Db; factory: Factory; forge?: Forge; port: number; uiDir: string }): Server {
+export function serve(d: { db: Db; factory: Factory; forge?: Forge; catalog?: ConnectorCatalog; port: number; uiDir: string }): Server {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://x");
     const p = url.pathname;
@@ -45,6 +46,17 @@ export function serve(d: { db: Db; factory: Factory; forge?: Forge; port: number
         });
         return;
       }
+      // DEL-25: the owner answers a connector request, and sees or revokes permits.
+      const rq = /^\/api\/request\/(\d+)\/(allow|deny)$/.exec(p);
+      if (rq && req.method === "POST")
+        return json(res, 200, { text: rq[2] === "allow" ? d.factory.allowRequest(Number(rq[1])) : d.factory.denyRequest(Number(rq[1])) });
+      if (p === "/api/permits" && req.method === "GET")
+        return json(res, 200, { permits: d.db.permits(), connectors: d.catalog ? await d.catalog.list().catch(() => []) : [] });
+      if (p === "/api/permits/revoke" && req.method === "POST") {
+        const b = await body(req);
+        d.factory.revokePermit(String(b.role), String(b.connector), String(b.tool));
+        return json(res, 200, { ok: true });
+      }
       const pr = /^\/api\/pr\/([^/]+)\/(\d+)$/.exec(p);
       if (pr && d.forge) {
         const found = d.forge.localPr(decodeURIComponent(pr[1]!), Number(pr[2]));
@@ -56,7 +68,12 @@ export function serve(d: { db: Db; factory: Factory; forge?: Forge; port: number
         const h = header(d.db, id);
         if (!h) return json(res, 404, { error: "No such agent." });
         if (!m[2] && req.method === "GET")
-          return json(res, 200, { header: h, messages: d.db.messages(id), running: d.db.agent(id)?.status === "running" });
+          return json(res, 200, {
+            header: h,
+            messages: d.db.messages(id),
+            running: d.db.agent(id)?.status === "running",
+            requests: h.agent ? [] : d.db.requests(h.delegator),
+          });
         if (m[2] === "/message" && req.method === "POST") {
           if (h.agent) return json(res, 400, { error: "You talk only to the delegator." });
           const text = String((await body(req)).text ?? "").trim();

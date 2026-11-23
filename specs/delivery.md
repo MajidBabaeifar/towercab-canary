@@ -1,6 +1,6 @@
 # Delivery: from intent to production
 
-**Status:** Built: DEL-1..23 · **Prefix:** DEL
+**Status:** Built: DEL-1..26 · **Prefix:** DEL
 
 ## Purpose
 
@@ -179,11 +179,40 @@ The agent that walks an intent and talks with the owner is called the delegator 
 ### DEL-23 · Agents get only Towercab's tools
 Every agent session (delegator, investigator, builder, verifier, the title namer) loads only the tools Towercab gives
 it, never the owner's own claude.ai connectors (Notion, Gmail, Railway, Render…).
-- Options `strictMcpConfig: true` and `settings: { disableClaudeAiConnectors: true }` on every `query`.
+- Option `strictMcpConfig: true` on every `query`: only the servers Towercab passes connect (its own tools, and
+  connector tools the owner allowed, DEL-24). `disableClaudeAiConnectors` is not used: it would also block a
+  connector passed on purpose.
 - Why: without them each session carried about 250 connector tools, some 200k tokens on every turn (measured
   2026-11-23: a builder's first turn wrote 208k tokens of context; with them, 8k), and access no agent needs.
 - Verified by `tests/delegate.test.ts`: "agents: every session leaves out the owner's claude.ai connectors", and by
   hand: a session's init lists only its own tools and no MCP servers.
+
+### DEL-24 · An agent can ask for a connector's tools
+When an investigator or a builder needs one of the owner's claude.ai connectors (a Notion page, a Railway log), it
+asks for the tools it needs and says why; it never gets a connector it didn't ask for.
+- Tool `request_connector(connector, tools, why)` for investigators and builders. `connector` is a name from the
+  owner's connectors (Notion, Gmail, Railway…); `tools` are tool names of that connector. Towercab knows the
+  connectors and their tools from one session's `mcpServerStatus()`, cached a day.
+- The agent's turn ends after asking. Once allowed, an investigator is resumed by itself to finish the question; a
+  builder has the tools from its next round.
+- An allowed tool reaches a session as a `claudeai-proxy` server with only that connector, the tools not allowed
+  left out of the session (`disallowedTools`), so they cost nothing.
+- Verified by `tests/connectors.test.ts`: "connectors: an agent asks and its delegator waits for the owner",
+  "connectors: an allowed tool loads only that tool of that connector".
+
+### DEL-25 · The owner allows or denies, and a permit lasts for the role
+Each request shows as a card in the delegator's chat with Allow and Deny; the intent waits for the owner (👉) until
+then. An allowed tool is remembered for that role (every investigator, or every builder) until the owner revokes it
+on the permits page.
+- `POST /api/request/<id>/allow|deny`; page `#/permits` lists the permits by role with Revoke, and the connectors.
+- Denied: the agent is told no on its next turn and goes on without it.
+- Verified by `tests/connectors.test.ts`: "connectors: a permit lasts for the role until revoked",
+  "connectors: a denied request is told to the agent".
+
+### DEL-26 · The investigator gets only read-only tools
+The investigator stays read-only with connectors too: it may only ask for, and only use, tools the connector marks
+read-only (`annotations.readOnly`). A builder may ask for write tools; the card says plainly that they write.
+- Verified by `tests/connectors.test.ts`: "connectors: the investigator cannot ask for a tool that writes".
 
 ## Out of scope
 

@@ -25,8 +25,10 @@ export interface RunSpec {
   model: string;
   /** For the verifier: the JSON schema its answer must follow. */
   schema?: Record<string, unknown>;
-  /** For the delegator: its only tools (DEL-10). */
+  /** Towercab's own tools: all the delegator has (DEL-10); `request_connector` for the others (DEL-24). */
   tools?: OwnTool[];
+  /** DEL-24: connector tools the owner allowed for this role; everything else of those connectors stays out. */
+  connectors?: { key: string; url: string; id: string; allowed: string[]; all: string[] }[];
   /** For the fake runner: what the stand-in does. */
   fake?: { stage: string; round: number; intent: string };
 }
@@ -115,10 +117,11 @@ function agentEnv(): Record<string, string> {
 }
 
 /**
- * DEL-23: agents get only Towercab's tools. Without this every session also loads the owner's claude.ai connectors
- * (Notion, Gmail, Railway…): about 250 tool descriptions, some 200k tokens on every turn, and access no agent needs.
+ * DEL-23: agents get only the servers Towercab passes. Without this every session also loads the owner's claude.ai
+ * connectors (Notion, Gmail, Railway…): about 250 tool descriptions, some 200k tokens on every turn, and access no
+ * agent needs. A connector the owner allowed is passed explicitly (DEL-24).
  */
-export const ISOLATED = { strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } } as const;
+export const ISOLATED = { strictMcpConfig: true } as const;
 
 /** The real thing: one Claude Agent SDK session per agent, resumed between rounds. */
 export class SdkRunner implements Runner {
@@ -170,6 +173,8 @@ export class SdkRunner implements Runner {
                 canUseTool: async (name: string, input: Record<string, unknown>) => {
                   if (name === "Bash" && isWriteCommand(String(input.command ?? "")))
                     return { behavior: "deny" as const, message: "You only read. Report what should change; a builder makes changes." };
+                  if (name.startsWith("mcp__c_") && !(spec.connectors ?? []).some((c) => c.allowed.some((t) => name === `mcp__${c.key}__${t}`)))
+                    return { behavior: "deny" as const, message: "That connector tool isn't allowed for you." };
                   return { behavior: "allow" as const, updatedInput: input };
                 },
               }
@@ -185,7 +190,18 @@ export class SdkRunner implements Runner {
                 return { behavior: "allow" as const, updatedInput: input };
               },
             }),
-        ...(server ? { mcpServers: { bs: server } } : {}),
+        ...(() => {
+          // DEL-24: our own tools, plus only the connector tools allowed for this role.
+          const servers: Record<string, unknown> = server ? { bs: server } : {};
+          const disallowed: string[] = [];
+          for (const c of spec.connectors ?? []) {
+            servers[c.key] = { type: "claudeai-proxy", url: c.url, id: c.id };
+            for (const t of c.all) if (!c.allowed.includes(t)) disallowed.push(`mcp__${c.key}__${t}`);
+          }
+          return Object.keys(servers).length
+            ? { mcpServers: servers as Record<string, never>, ...(disallowed.length ? { disallowedTools: disallowed } : {}) }
+            : {};
+        })(),
         ...(spec.schema ? { outputFormat: { type: "json_schema" as const, schema: spec.schema } } : {}),
       },
     });
@@ -265,6 +281,12 @@ export class FakeRunner implements Runner {
       return { session, text: `Wrote ${file}.`, structured: undefined, cost: 0 };
     }
     if (spec.role === "investigator") {
+      const ask = spec.tools?.find((x) => x.name === "request_connector");
+      if (/notion/i.test(spec.prompt) && ask && !spec.connectors?.length && !/allowed Notion/i.test(spec.prompt)) {
+        const said = await ask.handler({ connector: "Notion", tools: "notion-search, notion-fetch", why: "The intent links a Notion page." });
+        onMessage(`I need Notion to answer this. ${said}`, []);
+        return { session, text: `Waiting for the owner to allow Notion.`, structured: undefined, cost: 0 };
+      }
       call("Bash", { command: "gh pr view 16 --json statusCheckRollup" }, '{"statusCheckRollup":[]}', "Let me look.");
       const answer = `Looked into it: ${spec.prompt.split("\n")[0]}. Nothing is broken.`;
       onMessage(answer, []);

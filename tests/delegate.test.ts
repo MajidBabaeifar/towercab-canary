@@ -70,7 +70,7 @@ test("investigate: the delegator asks a read-only investigator and gets its answ
 
 test("agents: every session leaves out the owner's claude.ai connectors", async () => {
   const { ISOLATED } = await import("../src/agents.ts");
-  expect(ISOLATED).toEqual({ strictMcpConfig: true, settings: { disableClaudeAiConnectors: true } });
+  expect(ISOLATED).toEqual({ strictMcpConfig: true });
   const src = (await import("node:fs")).readFileSync(new URL("../src/agents.ts", import.meta.url), "utf8");
   // Both places that start a session spread it.
   expect(src.match(/\.\.\.ISOLATED/g)).toHaveLength(2);

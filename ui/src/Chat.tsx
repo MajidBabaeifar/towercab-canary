@@ -13,8 +13,8 @@ import {
   type ThreadMessageLike,
   type ToolCallMessagePartProps,
 } from "@assistant-ui/react";
-import { useMemo } from "react";
-import type { Message, MessageRef } from "../../src/types.ts";
+import { createContext, useContext, useMemo, useState } from "react";
+import type { ConnectorRequest, Message, MessageRef } from "../../src/types.ts";
 import { agentUrl, post, prHref } from "./api.ts";
 
 /** A chat item: a message, or the start of a chapter. */
@@ -118,7 +118,51 @@ function Tool({ toolName, argsText, result }: ToolCallMessagePartProps) {
 }
 
 /** CHAT-9: a link from the delegator's chat to a sub-agent's chat or a pull request. */
+const Requests = createContext<ConnectorRequest[]>([]);
+
+/** DEL-25: a connector request, with Allow and Deny while it waits. */
+function RequestCard({ r }: { r: MessageRef }) {
+  const q = useContext(Requests).find((x) => String(x.id) === r.id);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const answer = async (what: "allow" | "deny") => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await post(`/api/request/${r.id}/${what}`);
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={`ref request ${q?.status ?? "pending"}`}>
+      <span>🔌</span>
+      <span className="ref-label">
+        {r.label}
+        {q?.writes.length ? <span className="writes"> · writes: {q.writes.join(", ")}</span> : null}
+        <span className="muted"> · for every {q?.role ?? "agent"}</span>
+      </span>
+      {q?.status === "pending" || !q ? (
+        <span className="req-actions">
+          <button type="button" className="allow" disabled={busy} onClick={() => answer("allow")}>
+            Allow
+          </button>
+          <button type="button" className="deny" disabled={busy} onClick={() => answer("deny")}>
+            Deny
+          </button>
+        </span>
+      ) : (
+        <span className="ref-go">{q.status === "allowed" ? "✔ Allowed" : "✖ Denied"}</span>
+      )}
+      {err ? <span className="note">{err}</span> : null}
+    </div>
+  );
+}
+
 function RefCard({ r }: { r: MessageRef }) {
+  if (r.kind === "request") return <RequestCard r={r} />;
   if (r.kind === "agent")
     return (
       <a className="ref agent" href={`#/${encodeURIComponent(r.id)}`}>
@@ -197,10 +241,12 @@ export function Chat({
   messages,
   running,
   role,
+  requests = [],
 }: {
   id: string;
   messages: Message[];
   running: boolean;
+  requests?: ConnectorRequest[];
   /** "delegator", "builder" or "verifier". */
   role: string;
 }) {
@@ -218,6 +264,7 @@ export function Chat({
   });
   const who = { delegator: "🧭 Delegator", builder: "🛠 Builder", verifier: "🔎 Verifier", investigator: "🔍 Investigator" }[role] ?? role;
   return (
+    <Requests.Provider value={requests}>
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadPrimitive.Root className={`thread ${readOnly ? "sub" : "main-chat"}`}>
         <Chapters items={items} />
@@ -246,5 +293,6 @@ export function Chat({
         )}
       </ThreadPrimitive.Root>
     </AssistantRuntimeProvider>
+    </Requests.Provider>
   );
 }

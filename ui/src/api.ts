@@ -1,13 +1,15 @@
 // The page's side of the API (CHAT-6: live through server-sent events).
 
 import { useEffect, useState } from "react";
-import type { Message } from "../../src/types.ts";
+import type { ConnectorRequest, Message } from "../../src/types.ts";
 import type { Header, TreeRepo } from "../../src/view.ts";
 
 export interface AgentView {
   header: Header;
   messages: Message[];
   running: boolean;
+  /** DEL-25: this delegator's connector requests, for their cards. */
+  requests: ConnectorRequest[];
 }
 
 /** A counter that goes up whenever anything changed on the server. */

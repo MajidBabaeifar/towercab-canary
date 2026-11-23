@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Agent, AgentStatus, Delegator, ChatTool, Message, MessageRef, Role, Stage } from "./types.ts";
+import type { Agent, AgentStatus, ChatTool, ConnectorRequest, Delegator, Message, MessageRef, Permit, Role, Stage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS delegators (
@@ -16,6 +16,10 @@ CREATE TABLE IF NOT EXISTS agents (
   session TEXT, created INTEGER);
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT, role TEXT, text TEXT, tools TEXT, chapter TEXT, ref TEXT, at INTEGER);
+CREATE TABLE IF NOT EXISTS permits (role TEXT, connector TEXT, tool TEXT, at INTEGER, PRIMARY KEY (role, connector, tool));
+CREATE TABLE IF NOT EXISTS requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, delegator TEXT, agent TEXT, role TEXT, connector TEXT, tools TEXT, why TEXT,
+  writes TEXT, status TEXT, told INTEGER DEFAULT 0, at INTEGER);
 CREATE TABLE IF NOT EXISTS seen (path TEXT PRIMARY KEY, at INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 `;
@@ -134,6 +138,49 @@ export class Db {
         .prepare("SELECT * FROM agents WHERE delegator = ? AND role = ? AND stage = ? ORDER BY created DESC, rowid DESC LIMIT 1")
         .get(delegator, role, stage) as unknown as Agent) ?? null
     );
+  }
+
+  // ---- DEL-24, DEL-25: connector requests and permits ----
+
+  private toRequest(r: Row): ConnectorRequest {
+    return { ...(r as unknown as ConnectorRequest), tools: JSON.parse(String(r.tools)), writes: JSON.parse(String(r.writes ?? "[]")) };
+  }
+  addRequest(q: Omit<ConnectorRequest, "id" | "status" | "told">): ConnectorRequest {
+    const r = this.sql
+      .prepare("INSERT INTO requests (delegator, agent, role, connector, tools, why, writes, status, told, at) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)")
+      .run(q.delegator, q.agent, q.role, q.connector, JSON.stringify(q.tools), q.why, JSON.stringify(q.writes), q.at);
+    this.changed(q.delegator);
+    return this.request(Number(r.lastInsertRowid))!;
+  }
+  request(id: number): ConnectorRequest | null {
+    const r = this.sql.prepare("SELECT * FROM requests WHERE id = ?").get(id) as Row | undefined;
+    return r ? this.toRequest(r) : null;
+  }
+  requests(delegator?: string): ConnectorRequest[] {
+    const rows = (delegator
+      ? this.sql.prepare("SELECT * FROM requests WHERE delegator = ? ORDER BY id").all(delegator)
+      : this.sql.prepare("SELECT * FROM requests ORDER BY id").all()) as Row[];
+    return rows.map((r) => this.toRequest(r));
+  }
+  updateRequest(id: number, patch: { status?: ConnectorRequest["status"]; told?: number }) {
+    const q = this.request(id);
+    if (!q) return;
+    const n = { ...q, ...patch };
+    this.sql.prepare("UPDATE requests SET status = ?, told = ? WHERE id = ?").run(n.status, n.told, id);
+    this.changed(q.delegator);
+  }
+  permits(role?: Role): Permit[] {
+    return (role
+      ? this.sql.prepare("SELECT * FROM permits WHERE role = ? ORDER BY connector, tool").all(role)
+      : this.sql.prepare("SELECT * FROM permits ORDER BY role, connector, tool").all()) as unknown as Permit[];
+  }
+  addPermit(p: Permit) {
+    this.sql.prepare("INSERT OR IGNORE INTO permits (role, connector, tool, at) VALUES (?, ?, ?, ?)").run(p.role, p.connector, p.tool, p.at);
+    this.bus.emit("changed", "");
+  }
+  removePermit(role: string, connector: string, tool: string) {
+    this.sql.prepare("DELETE FROM permits WHERE role = ? AND connector = ? AND tool = ?").run(role, connector, tool);
+    this.bus.emit("changed", "");
   }
 
   messages(agent: string): Message[] {

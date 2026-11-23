@@ -9,6 +9,7 @@ import type { Db } from "./db.ts";
 import { Locks, sh } from "./exec.ts";
 import type { Forge } from "./forge.ts";
 import type { Intent, IntentSource } from "./intents.ts";
+import { type ConnectorCatalog, findConnector } from "./connectors.ts";
 import { type GitHubReader, parsePrUrl } from "./github.ts";
 import { intentId } from "./mapper.ts";
 import {
@@ -92,6 +93,8 @@ export interface FactoryDeps {
   forge: Forge;
   runner: Runner;
   intents: IntentSource;
+  /** DEL-24: the owner's claude.ai connectors, given tool by tool. */
+  catalog?: ConnectorCatalog;
   /** DEL-18: what the delegator reads on GitHub. */
   github?: GitHubReader;
   now?: () => number;
@@ -271,10 +274,20 @@ export class Factory {
   private async turn(a: Agent, round: number, spec: Omit<RunSpec, "role" | "resume" | "model">, chapterName?: string) {
     const db = this.d.db;
     const chapter = chapterName ?? `Round ${round}`;
+    const extra = a.role === "builder" || a.role === "investigator" ? await this.connectorSetup(a) : { tools: [], note: "" };
+    const prompt = extra.note ? `${extra.note}\n\n${spec.prompt}` : spec.prompt;
     db.updateAgent(a.id, { status: "running" });
-    db.addMessage(a.id, "user", spec.prompt, [], this.now(), { chapter });
+    db.addMessage(a.id, "user", prompt, [], this.now(), { chapter });
     const res = await this.d.runner.run(
-      { ...spec, role: a.role, resume: db.agent(a.id)?.session ?? null, model: this.d.cfg.model },
+      {
+        ...spec,
+        prompt,
+        ...(extra.tools.length ? { tools: [...(spec.tools ?? []), ...extra.tools] } : {}),
+        ...(extra.connectors?.length ? { connectors: extra.connectors } : {}),
+        role: a.role,
+        resume: db.agent(a.id)?.session ?? null,
+        model: this.d.cfg.model,
+      },
       (text, tools) => db.addMessage(a.id, "assistant", text, tools, this.now(), { chapter }),
       (toolId, output) => db.setToolOutput(a.id, toolId, output),
     );
@@ -594,9 +607,107 @@ export class Factory {
   private settleStatus(id: string) {
     const b = this.d.db.delegator(id)!;
     const waitingTask = b.tasks.some((t) => t.status === "waiting");
-    const status = b.gate === "waiting" || waitingTask ? "owner" : b.held ? "waiting" : b.status === "working" && !this.running.has(id) ? "waiting" : b.status;
-    const next = b.gate === "waiting" ? `Approve the ${b.stage}, or tell me what to change` : waitingTask ? "Merge the task's pull request, or tell me what to change" : b.next;
+    const asking = this.d.db.requests(id).find((q) => q.status === "pending");
+    const status = b.gate === "waiting" || waitingTask || asking ? "owner" : b.held ? "waiting" : b.status === "working" && !this.running.has(id) ? "waiting" : b.status;
+    const next = asking
+      ? `Allow or deny the ${asking.role}'s request for ${asking.connector}`
+      : b.gate === "waiting"
+        ? `Approve the ${b.stage}, or tell me what to change`
+        : waitingTask
+          ? "Merge the task's pull request, or tell me what to change"
+          : b.next.startsWith("Allow or deny")
+            ? "Waiting"
+            : b.next;
     this.d.db.updateDelegator(id, { status, next }, this.now());
+  }
+
+  // ---- DEL-24..26: connectors, tool by tool, once the owner allows ----
+
+  /** What a builder or investigator gets this turn: the request tool, its role's permitted tools, and news. */
+  private async connectorSetup(a: Agent): Promise<{ tools: OwnTool[]; connectors?: RunSpec["connectors"]; note: string }> {
+    const { db } = this.d;
+    const tools: OwnTool[] = [
+      {
+        name: "request_connector",
+        description: `Ask the owner for tools of one of their claude.ai connectors (e.g. Notion, Gmail, Railway) when you need them. connector: its name; tools: the tool names you need, comma separated; why: one plain sentence. ${a.role === "investigator" ? "You may only ask for read-only tools. " : ""}After asking, end your turn and say what you are waiting for.`,
+        args: ["connector", "tools", "why"],
+        handler: async (x) => this.requestConnector(a, x.connector ?? "", x.tools ?? "", x.why ?? ""),
+      },
+    ];
+    const news: string[] = [];
+    for (const q of db.requests(a.delegator).filter((r) => r.agent === a.id && r.status !== "pending" && !r.told)) {
+      news.push(q.status === "allowed" ? `The owner allowed ${q.connector}: ${q.tools.join(", ")}. You have them now.` : `The owner denied your request for ${q.connector} (${q.tools.join(", ")}). Go on without it.`);
+      db.updateRequest(q.id, { told: 1 });
+    }
+    const permits = db.permits(a.role);
+    if (!permits.length || !this.d.catalog) return { tools, note: news.join("\n") };
+    const list = await this.d.catalog.list().catch(() => []);
+    const connectors = list
+      .map((c) => {
+        const allowed = permits
+          .filter((p) => p.connector === c.name && c.tools.some((t) => t.name === p.tool && (a.role !== "investigator" || t.readOnly)))
+          .map((p) => p.tool);
+        return { key: c.key, url: c.url, id: c.id, allowed, all: c.tools.map((t) => t.name) };
+      })
+      .filter((c) => c.allowed.length);
+    return { tools, connectors, note: news.join("\n") };
+  }
+
+  /** DEL-24, DEL-26: an agent asks; its delegator waits for the owner. */
+  async requestConnector(a: Agent, name: string, toolsText: string, why: string): Promise<string> {
+    const { db, catalog } = this.d;
+    if (!catalog) return "Connectors are off in this Towercab.";
+    const list = await catalog.list();
+    const c = findConnector(list, name);
+    if (!c) return `There is no connector "${name}". The owner's connectors: ${list.map((x) => x.name).join(", ") || "none"}.`;
+    const wanted = toolsText.split(/[,\s]+/).map((t) => t.trim().replace(new RegExp(`^mcp__${c.key}__`), "")).filter(Boolean);
+    if (!wanted.length) return `Name the tools you need. ${c.name} has: ${c.tools.map((t) => `${t.name}${t.readOnly ? "" : " (writes)"}`).join(", ")}.`;
+    const unknown = wanted.filter((t) => !c.tools.some((x) => x.name === t));
+    if (unknown.length) return `${c.name} has no tool ${unknown.join(", ")}. It has: ${c.tools.map((t) => t.name).join(", ")}.`;
+    const writes = wanted.filter((t) => !c.tools.find((x) => x.name === t)!.readOnly);
+    if (a.role === "investigator" && writes.length)
+      return `You only read, and ${writes.join(", ")} change things. Ask only for read-only tools: ${c.tools.filter((t) => t.readOnly).map((t) => t.name).join(", ")}.`;
+    const have = new Set(db.permits(a.role).filter((p) => p.connector === c.name).map((p) => p.tool));
+    const missing = wanted.filter((t) => !have.has(t));
+    if (!missing.length) return `Those are already allowed for you; they are in your next turn.`;
+    const q = db.addRequest({ delegator: a.delegator, agent: a.id, role: a.role, connector: c.name, tools: missing, why, writes: writes.filter((t) => missing.includes(t)), at: this.now() });
+    const who = a.role === "investigator" ? "The investigator" : "The builder";
+    this.say(a.delegator, `${who} asks for ${c.name}: ${missing.join(", ")}.${q.writes.length ? ` ${q.writes.join(", ")} can change things in ${c.name}.` : ""}\n\nWhy: ${why || "(no reason given)"}`, { kind: "request", id: String(q.id), label: `${c.name}: ${missing.join(", ")}` });
+    this.settleStatus(a.delegator);
+    return `Asked the owner for ${c.name}: ${missing.join(", ")}. End your turn now and say what you are waiting for.`;
+  }
+
+  /** DEL-25: the owner allows: the tools are the role's until revoked; an investigator goes on by itself. */
+  allowRequest(reqId: number): string {
+    const { db } = this.d;
+    const q = db.request(reqId);
+    if (!q) return "No such request.";
+    if (q.status !== "pending") return `That request is already ${q.status}.`;
+    db.updateRequest(reqId, { status: "allowed" });
+    for (const tool of q.tools) db.addPermit({ role: q.role, connector: q.connector, tool, at: this.now() });
+    this.say(q.delegator, `Allowed ${q.connector} (${q.tools.join(", ")}) for every ${q.role}, until you revoke it.`);
+    this.settleStatus(q.delegator);
+    if (q.role === "investigator") {
+      void this.investigate(q.delegator, `The owner allowed ${q.connector}: ${q.tools.join(", ")}. Finish the question you were answering, using them.`).then((answer) =>
+        this.say(q.delegator, `The investigator's answer, now with ${q.connector}:\n\n${answer}`),
+      );
+    }
+    return "Allowed.";
+  }
+
+  denyRequest(reqId: number): string {
+    const { db } = this.d;
+    const q = db.request(reqId);
+    if (!q) return "No such request.";
+    if (q.status !== "pending") return `That request is already ${q.status}.`;
+    db.updateRequest(reqId, { status: "denied" });
+    this.say(q.delegator, `Denied ${q.connector} (${q.tools.join(", ")}). The ${q.role} is told on its next turn.`);
+    this.settleStatus(q.delegator);
+    return "Denied.";
+  }
+
+  revokePermit(role: string, connector: string, tool: string) {
+    this.d.db.removePermit(role, connector, tool);
   }
 
   /** DEL-20: the owner merges a delegated task's pull request. */

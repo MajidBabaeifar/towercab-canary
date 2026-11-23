@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeRunner } from "../src/agents.ts";
+import { FakeCatalog } from "../src/connectors.ts";
 import { type Config, loadConfig, type RepoConfig } from "../src/config.ts";
 import { Db } from "../src/db.ts";
 import { Forge } from "../src/forge.ts";
@@ -78,7 +79,8 @@ export function world(o: { repo?: Partial<RepoConfig>; runner?: FakeRunner; star
   const runner = o.runner ?? new FakeRunner();
   let clock = 1_000_000;
   const now = () => clock;
-  const factory = new Factory({ db, cfg, forge: new Forge(dataDir), runner, intents: new IntentSource(cfg), now });
+  const catalog = new FakeCatalog();
+  const factory = new Factory({ db, cfg, forge: new Forge(dataDir), runner, intents: new IntentSource(cfg), now, catalog });
   return {
     intents,
     app,
@@ -86,6 +88,7 @@ export function world(o: { repo?: Partial<RepoConfig>; runner?: FakeRunner; star
     cfg,
     runner,
     factory,
+    catalog,
     advance(ms: number) {
       clock += ms;
     },
