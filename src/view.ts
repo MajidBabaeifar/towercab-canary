@@ -1,0 +1,120 @@
+// CHAT-1, CHAT-2, CHAT-4: what the page shows, shaped on the server.
+
+import type { Db } from "./db.ts";
+import { AGENT_EMOJI, type Babysitter, STAGE_LABEL, STATUS_EMOJI, type Stage, type Status } from "./types.ts";
+
+export interface TreeAgent {
+  id: string;
+  label: string;
+  emoji: string;
+}
+export interface TreeBabysitter {
+  id: string;
+  label: string;
+  emoji: string;
+  status: Status;
+  stage: string;
+  agents: TreeAgent[];
+}
+export interface TreeSection {
+  status: Status;
+  label: string;
+  emoji: string;
+  babysitters: TreeBabysitter[];
+}
+export interface TreeRepo {
+  repo: string;
+  waiting: number;
+  sections: TreeSection[];
+}
+
+const SECTION_LABEL: Record<Status, string> = { owner: "Waiting on you", working: "Working", waiting: "Waiting", done: "Done" };
+const ORDER: Status[] = ["owner", "working", "waiting", "done"];
+
+/** CHAT-1: repo → status section → babysitter → its builders and verifiers. */
+export function tree(db: Db): TreeRepo[] {
+  const repos = new Map<string, Babysitter[]>();
+  for (const b of db.babysitters()) repos.set(b.repo || "(no repo)", [...(repos.get(b.repo || "(no repo)") ?? []), b]);
+  const agents = db.agents();
+  return [...repos.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([repo, bs]) => ({
+      repo,
+      waiting: bs.filter((b) => b.status === "owner").length,
+      sections: ORDER.map((status) => ({
+        status,
+        label: SECTION_LABEL[status],
+        emoji: STATUS_EMOJI[status],
+        babysitters: bs
+          .filter((b) => b.status === status)
+          .sort((x, y) => y.updated - x.updated)
+          .map((b) => ({
+            id: b.id,
+            label: b.short || b.title,
+            emoji: STATUS_EMOJI[b.status],
+            status: b.status,
+            stage: STAGE_LABEL[b.stage],
+            agents: agents
+              .filter((a) => a.babysitter === b.id && a.role !== "babysitter")
+              .map((a) => ({
+                id: a.id,
+                label: `${a.role} · ${a.stage}${a.round ? ` · r${a.round}` : ""}`,
+                emoji: AGENT_EMOJI[a.status],
+              })),
+          })),
+      })).filter((s) => s.babysitters.length),
+    }));
+}
+
+export interface Header {
+  babysitter: string;
+  title: string;
+  short: string;
+  repo: string;
+  kind: string;
+  autonomy: number;
+  stage: Stage;
+  status: Status;
+  emoji: string;
+  next: string;
+  gate: string;
+  note: string | null;
+  track: { key: Stage; label: string; state: "done" | "current" | "todo" | "failed" }[];
+  prs: { stage: string; num: number; url: string; verdict: string; rounds: number }[];
+  /** For a sub-agent: what it is. */
+  agent: { id: string; role: string; stage: string | null; round: number; emoji: string } | null;
+}
+
+const TRACK: Stage[] = ["intent", "spec", "plan", "build", "deploy", "watch", "done"];
+
+/** CHAT-4: the header over a chat, for a babysitter or one of its agents. */
+export function header(db: Db, agentId: string): Header | null {
+  const a = db.agent(agentId);
+  if (!a) return null;
+  const b = db.babysitter(a.babysitter);
+  if (!b) return null;
+  const at = b.stage === "rollback" ? TRACK.indexOf("watch") : TRACK.indexOf(b.stage);
+  const track = TRACK.map((key, i) => ({
+    key,
+    label: STAGE_LABEL[key],
+    state: (i < at || b.stage === "done" ? "done" : i === at ? "current" : "todo") as "done" | "current" | "todo" | "failed",
+  }));
+  if (b.stage === "rollback") track[track.length - 1] = { key: "rollback", label: STAGE_LABEL.rollback, state: "failed" };
+  return {
+    babysitter: b.id,
+    title: b.title,
+    short: b.short,
+    repo: b.repo,
+    kind: b.kind,
+    autonomy: b.autonomy,
+    stage: b.stage,
+    status: b.status,
+    emoji: STATUS_EMOJI[b.status],
+    next: b.next,
+    gate: b.gate,
+    note: b.note,
+    track,
+    prs: Object.entries(b.prs).map(([stage, p]) => ({ stage: STAGE_LABEL[stage as Stage], ...p })),
+    agent: a.role === "babysitter" ? null : { id: a.id, role: a.role, stage: a.stage, round: a.round, emoji: AGENT_EMOJI[a.status] },
+  };
+}

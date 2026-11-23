@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "babysitter-demo",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["src/main.ts", "--fake", "--config", ".data/demo/config.json"],
+      "port": 4317
+    }
+  ]
+}

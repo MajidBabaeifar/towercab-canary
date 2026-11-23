@@ -1,0 +1,79 @@
+// CHAT-3..7: the page and its API, on 127.0.0.1 only.
+
+import { existsSync, readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { extname, join, normalize } from "node:path";
+import type { Db } from "./db.ts";
+import type { Factory } from "./pipeline.ts";
+import { header, tree } from "./view.ts";
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+};
+
+function json(res: ServerResponse, code: number, body: unknown) {
+  res.writeHead(code, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+async function body(req: IncomingMessage): Promise<Record<string, string>> {
+  let s = "";
+  for await (const c of req) s += c;
+  return s ? (JSON.parse(s) as Record<string, string>) : {};
+}
+
+export function serve(d: { db: Db; factory: Factory; port: number; uiDir: string }): Server {
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://x");
+    const p = url.pathname;
+    try {
+      if (p === "/api/tree") return json(res, 200, tree(d.db));
+      if (p === "/api/events") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+        res.write(": hi\n\n");
+        const on = (id: string) => res.write(`data: ${JSON.stringify({ babysitter: id })}\n\n`);
+        d.db.bus.on("changed", on);
+        const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
+        req.on("close", () => {
+          d.db.bus.off("changed", on);
+          clearInterval(ping);
+        });
+        return;
+      }
+      const m = /^\/api\/agent\/(.+?)(\/message|\/approve)?$/.exec(p);
+      if (m) {
+        const id = decodeURIComponent(m[1]!);
+        const h = header(d.db, id);
+        if (!h) return json(res, 404, { error: "No such agent." });
+        if (!m[2] && req.method === "GET")
+          return json(res, 200, { header: h, messages: d.db.messages(id), running: d.db.agent(id)?.status === "running" });
+        if (m[2] === "/message" && req.method === "POST") {
+          if (h.agent) return json(res, 400, { error: "You talk only to the babysitter." });
+          const text = String((await body(req)).text ?? "").trim();
+          if (!text) return json(res, 400, { error: "Write something first." });
+          void d.factory.talk(id, text);
+          return json(res, 202, { ok: true });
+        }
+        if (m[2] === "/approve" && req.method === "POST") return json(res, 200, { text: d.factory.approve(h.babysitter) });
+      }
+      if (p.startsWith("/api/")) return json(res, 404, { error: "Not found." });
+      // The built page; any other path is the app.
+      const file = normalize(join(d.uiDir, p === "/" ? "index.html" : p));
+      const f = file.startsWith(d.uiDir) && existsSync(file) && extname(file) ? file : join(d.uiDir, "index.html");
+      if (!existsSync(f)) {
+        res.writeHead(503, { "content-type": "text/plain" });
+        return res.end("The page isn't built yet: run npm run build.");
+      }
+      res.writeHead(200, { "content-type": TYPES[extname(f)] ?? "application/octet-stream" });
+      res.end(readFileSync(f));
+    } catch (e) {
+      json(res, 500, { error: (e as Error).message });
+    }
+  });
+  server.listen(d.port, "127.0.0.1");
+  return server;
+}

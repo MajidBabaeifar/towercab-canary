@@ -1,0 +1,91 @@
+// DEL-3, DEL-4, DEL-11: stages, gates, autonomy and statuses.
+
+export const STAGES = ["intent", "spec", "plan", "build", "deploy", "watch", "done", "rollback"] as const;
+export type Stage = (typeof STAGES)[number];
+
+/** The stages a builder and a verifier work on, each ending at a gate. */
+export const WORK_STAGES = ["spec", "plan", "build"] as const;
+export type WorkStage = (typeof WORK_STAGES)[number];
+
+/** DEL-4: the gate at the end of each work stage. */
+export const GATE_OF: Record<WorkStage, 1 | 2 | 3> = { spec: 1, plan: 2, build: 3 };
+export const NEXT_OF: Record<WorkStage, Stage> = { spec: "plan", plan: "build", build: "deploy" };
+
+/** DEL-4: an intent at autonomy aN stops at gate N; a4 never stops. */
+export function needsOwner(gate: number, autonomy: number): boolean {
+  return gate >= autonomy;
+}
+
+/** DEL-11: the babysitter's status. */
+export type Status = "owner" | "working" | "waiting" | "done";
+export type AgentStatus = "running" | "finished" | "failed" | "idle";
+export type Role = "babysitter" | "builder" | "verifier";
+
+export const STATUS_EMOJI: Record<Status, string> = { owner: "👉", working: "🤖", waiting: "💤", done: "✅" };
+export const AGENT_EMOJI: Record<AgentStatus, string> = { running: "🤖", finished: "✅", failed: "❌", idle: "💤" };
+
+export const STAGE_LABEL: Record<Stage, string> = {
+  intent: "Intent",
+  spec: "Spec",
+  plan: "Plan",
+  build: "Build & MR",
+  deploy: "Deploy",
+  watch: "Watch",
+  done: "Done",
+  rollback: "Rollback",
+};
+
+export interface PrInfo {
+  num: number;
+  url: string;
+  verdict: "pass" | "changes";
+  rounds: number;
+}
+
+export interface Babysitter {
+  id: string;
+  intent_path: string;
+  repo: string;
+  title: string;
+  short: string;
+  kind: string;
+  autonomy: number;
+  stage: Stage;
+  status: Status;
+  /** At a gate: "waiting" for the owner, "approved", or "none" while the stage works. */
+  gate: "none" | "waiting" | "approved";
+  next: string;
+  session: string | null;
+  prs: Partial<Record<WorkStage, PrInfo>>;
+  feedback: string | null;
+  watch_until: number | null;
+  watch_next: number | null;
+  note: string | null;
+  created: number;
+  updated: number;
+}
+
+export interface Agent {
+  id: string;
+  babysitter: string;
+  role: Role;
+  stage: Stage | null;
+  round: number;
+  status: AgentStatus;
+  session: string | null;
+  created: number;
+}
+
+export interface ChatTool {
+  name: string;
+  input: string;
+}
+
+export interface Message {
+  id: number;
+  agent: string;
+  role: "user" | "assistant";
+  text: string;
+  tools: ChatTool[];
+  at: number;
+}

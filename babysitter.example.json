@@ -1,0 +1,20 @@
+{
+  "port": 4317,
+  "intents": { "github": "OWNER/intents", "dir": "intents" },
+  "pollSeconds": 30,
+  "startExisting": false,
+  "model": "claude-opus-5-5",
+  "maxRounds": 3,
+  "repos": [
+    {
+      "name": "app",
+      "github": "OWNER/app",
+      "base": "main",
+      "deploy": "",
+      "watch": "curl -fsS https://app.example.com/health",
+      "rollback": "",
+      "watchMinutes": 10,
+      "watchEverySeconds": 60
+    }
+  ]
+}
