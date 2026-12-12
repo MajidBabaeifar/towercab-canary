@@ -1,0 +1,1169 @@
+// The engine (ENG-1..ENG-13): items through stages, steps, gates and edges.
+
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import AjvMod from 'ajv/dist/2020.js';
+import { buildLaunch, effectiveActor } from '../adapters.ts';
+import { loadWorkflowFile } from '../config/load.ts';
+import type { AgentActor, Diagnostic, Edge, EdgeTarget, GateCond, ScriptActor, StageDef, StepDef, Workflow } from '../config/types.ts';
+import { evalExpr } from '../expr.ts';
+import { filterEnv, type Sessions } from '../sessions.ts';
+import { FINAL, type Decision, type Item, type SessionRow, type StepRun, type Store } from '../store.ts';
+import type { Clock } from '../util/clock.ts';
+import { branchName, createWorkspace, diff, headCommit, mergeBase, noPushEnv, removeWorkspace } from '../workspace.ts';
+import { computeName, exprEnv, itemView, renderTemplate, resolveRef } from './context.ts';
+
+const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as new (o: object) => {
+  compile(s: object): ((d: unknown) => boolean) & { errors?: { instancePath: string; message?: string }[] | null };
+};
+
+export class Aborted extends Error {
+  constructor() {
+    super('aborted');
+  }
+}
+
+export interface EngineOpts {
+  home: string;
+  store: Store;
+  clock: Clock;
+  sessions: Sessions;
+  workflowFile?: string;
+  adapterOverride?: Record<string, string>;
+  url?: () => string;
+  token?: string;
+}
+
+export interface CreateInput {
+  title: string;
+  key?: string | null;
+  source?: string;
+  source_ref?: string | null;
+  autonomy?: string;
+  labels?: string[];
+  fields?: Record<string, unknown>;
+  repo?: string;
+  base_branch?: string;
+  workflow?: string;
+  priority?: number;
+}
+
+export interface StepResult {
+  ok: boolean;
+  outcome?: string;
+  error?: string;
+}
+
+interface SubmitHandler {
+  (payload: { outputs?: Record<string, unknown>; outcome?: string }): { ok: boolean; message: string; retry_after_ms?: number };
+}
+
+/** FIFO admission for agent sessions (ENG-9). */
+export class Admission {
+  max: number;
+  running = 0;
+  queue: { go: () => void; signal: AbortSignal }[] = [];
+  constructor(max: number) {
+    this.max = max;
+  }
+  acquire(signal: AbortSignal, onQueued: () => void): Promise<() => void> {
+    const release = () => {
+      this.running--;
+      this.pump();
+    };
+    if (this.running < this.max && !this.queue.length) {
+      this.running++;
+      return Promise.resolve(once(release));
+    }
+    onQueued();
+    return new Promise((res, rej) => {
+      const entry = {
+        signal,
+        go: () => {
+          this.running++;
+          res(once(release));
+        },
+      };
+      this.queue.push(entry);
+      signal.addEventListener(
+        'abort',
+        () => {
+          const i = this.queue.indexOf(entry);
+          if (i >= 0) {
+            this.queue.splice(i, 1);
+            rej(new Aborted());
+          }
+        },
+        { once: true },
+      );
+    });
+  }
+  pump() {
+    while (this.running < this.max && this.queue.length) this.queue.shift()?.go();
+  }
+}
+
+function once(f: () => void): () => void {
+  let done = false;
+  return () => {
+    if (!done) {
+      done = true;
+      f();
+    }
+  };
+}
+
+export class Engine extends EventEmitter {
+  home: string;
+  runDir: string;
+  store: Store;
+  clock: Clock;
+  sessions: Sessions;
+  workflowFile: string;
+  overrides: Record<string, string>;
+  url: () => string;
+  token: string;
+  latest?: { id: number; wf: Workflow };
+  invalid: Diagnostic[] | null = null;
+  admission: Admission;
+  private flows = new Map<number, Workflow>();
+  private drivers = new Map<number, { ac: AbortController; p: Promise<void> }>();
+  private waiters = new Map<number, (d: Decision) => void>();
+  submitters = new Map<string, SubmitHandler>();
+  private ajv = new Ajv({ allErrors: true, strict: false });
+  private stopping = false;
+
+  constructor(o: EngineOpts) {
+    super();
+    this.setMaxListeners(100);
+    this.home = resolve(o.home);
+    this.runDir = join(this.home, 'run');
+    this.store = o.store;
+    this.clock = o.clock;
+    this.sessions = o.sessions;
+    this.workflowFile = o.workflowFile ?? 'workflow.yaml';
+    this.overrides = o.adapterOverride ?? {};
+    this.url = o.url ?? (() => '');
+    this.token = o.token ?? '';
+    this.admission = new Admission(4);
+    mkdirSync(this.runDir, { recursive: true });
+  }
+
+  get mode(): string {
+    return this.overrides['*'] === 'mock' ? 'mock' : 'real';
+  }
+
+  now() {
+    return this.clock.now();
+  }
+
+  // ------------------------------------------------------------ versions (ENG-12)
+
+  reload(): { ok: boolean; version?: number; diagnostics: Diagnostic[] } {
+    const r = loadWorkflowFile(this.home, this.workflowFile);
+    if (!r.workflow) {
+      this.invalid = r.diagnostics;
+      this.changed();
+      return { ok: false, diagnostics: r.diagnostics };
+    }
+    const json = JSON.stringify(r.workflow);
+    const id = this.store.addVersion(r.source, json, this.now());
+    this.flows.set(id, r.workflow);
+    this.latest = { id, wf: r.workflow };
+    this.invalid = null;
+    this.admission.max = r.workflow.limits.max_running_sessions;
+    this.admission.pump();
+    this.changed();
+    return { ok: true, version: id, diagnostics: r.diagnostics };
+  }
+
+  flow(versionId: number): Workflow {
+    let wf = this.flows.get(versionId);
+    if (!wf) {
+      const v = this.store.version(versionId);
+      if (!v) throw new Error(`workflow version ${versionId} is missing`);
+      wf = JSON.parse(v.json) as Workflow;
+      this.flows.set(versionId, wf);
+    }
+    return wf;
+  }
+
+  get wf(): Workflow {
+    if (!this.latest) throw new Error('no valid workflow is loaded');
+    return this.latest.wf;
+  }
+
+  /** Global keys always come from the latest valid version (ENG-12). */
+  global(): Workflow {
+    return this.wf;
+  }
+
+  // ------------------------------------------------------------ events
+
+  changed(item?: number) {
+    this.emit('changed', item);
+  }
+
+  event(item: number | null, type: string, data: Record<string, unknown> = {}) {
+    this.store.addEvent(item, type, data, this.now());
+    this.emit('event', { item, type, data });
+    this.changed(item ?? undefined);
+  }
+
+  // ------------------------------------------------------------ items (ENG-1)
+
+  routeFor(wf: Workflow, item: Item, forced?: string): string {
+    if (forced) {
+      if (!wf.workflows.some((w) => w.id === forced)) throw new Error(`unknown workflow '${forced}'`);
+      return forced;
+    }
+    const env = exprEnv(this.store, wf, item, this.mode);
+    for (const w of wf.workflows) if (!w.when || evalExpr(w.when, env)) return w.id;
+    throw new Error('no workflow matches and there is no fallback');
+  }
+
+  create(input: CreateInput): Item {
+    const wf = this.wf;
+    const versionId = this.latest?.id as number;
+    const sourceId = input.source ?? Object.values(wf.sources).find((s) => s.kind === 'manual')?.id ?? Object.keys(wf.sources)[0];
+    const source = wf.sources[sourceId];
+    if (!source) throw new Error(`unknown source '${sourceId}'`);
+    const ref = input.source_ref ?? input.key ?? null;
+    if (ref && this.store.openItemForRef(sourceId, ref)) throw new Error(`an open item for ${sourceId}:${ref} already exists`);
+    const labels = [...(source.defaults.labels ?? []), ...(input.labels ?? [])];
+    const fields: Record<string, unknown> = { priority: source.defaults.priority, ...(input.fields ?? {}) };
+    // autonomy: explicit, else from a label or field, else the default
+    let autonomy = input.autonomy;
+    if (!autonomy && source.autonomy_from?.label) {
+      const re = new RegExp(source.autonomy_from.label);
+      for (const l of labels) {
+        const m = re.exec(l);
+        if (m) {
+          autonomy = m[1] ?? m[0];
+          break;
+        }
+      }
+    }
+    if (!autonomy && source.autonomy_from?.field && fields[source.autonomy_from.field] !== undefined) autonomy = String(fields[source.autonomy_from.field]);
+    if (!autonomy && source.require_autonomy) throw new Error(source.accept_reason ?? `refused: ${sourceId} items need an autonomy level`);
+    autonomy ??= wf.autonomy.default;
+    if (!wf.autonomy.levels.includes(autonomy)) throw new Error(`unknown autonomy level '${autonomy}' (levels: ${wf.autonomy.levels.join(', ')})`);
+    const now = this.now();
+    const draft: Item = {
+      id: 0,
+      key: input.key ?? null,
+      source: sourceId,
+      source_ref: ref,
+      title: input.title,
+      name: '',
+      status: 'active',
+      autonomy,
+      route: '',
+      stage: '',
+      step_idx: 0,
+      gate_idx: 0,
+      entry: 0,
+      version_id: versionId,
+      repo: input.repo ?? source.defaults.repo ?? wf.defaults.repo ?? null,
+      base_branch: input.base_branch ?? source.defaults.base_branch ?? wf.defaults.base_branch,
+      branch: null,
+      workspace: null,
+      stage_base: null,
+      fields,
+      labels,
+      carried: {},
+      blocked_reason: null,
+      standing_orders: {},
+      ask: null,
+      escalate: 0,
+      held: null,
+      rev: 1,
+      created_at: now,
+      updated_at: now,
+    };
+    if (source.accept && !evalExpr(source.accept, exprEnv(this.store, wf, draft, this.mode)))
+      throw new Error(`refused: ${source.accept_reason ?? `does not match ${sourceId}.accept`}`);
+    const route = this.routeFor(wf, draft, input.workflow ?? source.workflow);
+    const first = wf.workflows.find((w) => w.id === route)?.stages[0] as string;
+    const { id: _drop, rev: _rev, ...row } = { ...draft, route, stage: first, name: computeName(wf, draft) };
+    const item = this.store.insertItem(row);
+    // workspace
+    if (item.repo && wf.defaults.workspace === 'worktree') {
+      const repo = resolve(this.home, item.repo);
+      const ws = createWorkspace({
+        kind: 'worktree',
+        repo,
+        baseBranch: item.base_branch,
+        branch: branchName(source.branch, item.id, item.title, item.key),
+        dir: join(this.runDir, 'ws', `WI-${item.id}`),
+      });
+      this.store.patchItem(item.id, { workspace: ws.dir, branch: ws.branch, repo }, this.now());
+    } else {
+      const dir = join(this.runDir, 'ws', `WI-${item.id}`);
+      mkdirSync(dir, { recursive: true });
+      this.store.patchItem(item.id, { workspace: dir }, this.now());
+    }
+    this.event(item.id, 'created', { route, source: sourceId });
+    this.enterStage(this.mustItem(item.id), first, 'created');
+    this.emit('item-created', item.id);
+    this.startDriver(item.id);
+    return this.mustItem(item.id);
+  }
+
+  mustItem(id: number): Item {
+    const i = this.store.item(id);
+    if (!i) throw new Error(`no item WI-${id}`);
+    return i;
+  }
+
+  stageDef(item: Item): StageDef {
+    const s = this.flow(item.version_id).stages[item.stage];
+    if (!s) throw new Error(`stage '${item.stage}' is not in the item's workflow`);
+    return s;
+  }
+
+  line(item: Item): string[] {
+    return this.flow(item.version_id).workflows.find((w) => w.id === item.route)?.stages ?? [];
+  }
+
+  // ------------------------------------------------------------ stage entry and edges (WF-12)
+
+  enterStage(item: Item, stage: string, reason: string, resetVisits?: boolean | string[]): 'entered' | 'final' | 'blocked' {
+    const wf = this.flow(item.version_id);
+    if (resetVisits === true) this.store.resetVisits(item.id, [stage]);
+    else if (Array.isArray(resetVisits)) this.store.resetVisits(item.id, resetVisits);
+    const def = wf.stages[stage];
+    const count = this.store.visits(item.id, stage) + 1;
+    if (def.max_visits !== 'unbounded' && count > def.max_visits) {
+      if (def.on_exhausted && !reason.startsWith('exhausted')) {
+        this.store.addTrail(item.id, stage, count - 1, `visit cap ${def.max_visits} reached`, this.now());
+        return this.follow(item, def.on_exhausted, `exhausted ${stage}`);
+      }
+      this.block(item.id, `visit cap ${def.max_visits} reached for stage ${stage}`);
+      return 'blocked';
+    }
+    this.store.setVisits(item.id, stage, count);
+    const entry = this.store.addTrail(item.id, stage, count, reason, this.now());
+    this.store.patchItem(item.id, { stage, entry, step_idx: 0, gate_idx: 0, stage_base: item.workspace ? headCommit(item.workspace) : null }, this.now());
+    this.event(item.id, 'stage', { stage, visit: count, reason });
+    return 'entered';
+  }
+
+  /** Follow an edge from the current stage. */
+  follow(item: Item, edge: Edge, reason: string): 'entered' | 'final' | 'blocked' {
+    let target: EdgeTarget | undefined;
+    if ('branches' in edge) {
+      const env = exprEnv(this.store, this.flow(item.version_id), item, this.mode);
+      target = edge.branches.find((b) => !b.if || evalExpr(b.if, env));
+      if (!target) {
+        this.block(item.id, `no branch matched for ${reason}`);
+        return 'blocked';
+      }
+    } else target = edge;
+    if (Object.keys(target.carry).length) {
+      const carried = { ...item.carried };
+      for (const [k, ref] of Object.entries(target.carry)) carried[k] = resolveRef(this.store, item, ref.split('.'));
+      this.store.patchItem(item.id, { carried }, this.now());
+      item = this.mustItem(item.id);
+    }
+    return this.goTo(item, target.to, reason, target.reset_visits);
+  }
+
+  goTo(item: Item, to: string, reason: string, resetVisits?: boolean | string[]): 'entered' | 'final' | 'blocked' {
+    if (to === 'done' || to === 'dropped') {
+      this.finish(item.id, to, reason);
+      return 'final';
+    }
+    if (to === 'blocked') {
+      this.block(item.id, reason);
+      return 'blocked';
+    }
+    if (to === '@start') {
+      const wf = this.flow(item.version_id);
+      const route = this.routeFor(wf, item, this.wf.sources[item.source]?.workflow);
+      this.store.patchItem(item.id, { route }, this.now());
+      const first = wf.workflows.find((w) => w.id === route)?.stages[0] as string;
+      return this.enterStage(this.mustItem(item.id), first, `${reason} → @start (${route})`, resetVisits);
+    }
+    return this.enterStage(item, to, reason, resetVisits);
+  }
+
+  /** Outcome of a stage → next stage (WF-12). */
+  transition(item: Item, outcome: string): 'entered' | 'final' | 'blocked' {
+    const def = this.stageDef(item);
+    const reason = `${item.stage}: ${outcome}`;
+    const edge = def.on[outcome];
+    if (edge) return this.follow(item, edge, reason);
+    if (outcome === 'pass') {
+      const line = this.line(item);
+      const i = line.indexOf(item.stage);
+      const next = i >= 0 ? line[i + 1] : undefined;
+      return next ? this.enterStage(item, next, reason) : this.goTo(item, 'done', reason);
+    }
+    if (outcome === 'error') {
+      this.block(item.id, `${item.stage} failed: ${this.lastError(item) ?? 'a step failed'}`);
+      return 'blocked';
+    }
+    if (def.on.default) return this.follow(item, def.on.default, reason);
+    this.block(item.id, `unhandled outcome '${outcome}' in stage ${item.stage}`);
+    return 'blocked';
+  }
+
+  lastError(item: Item): string | null {
+    const runs = this.store.stepRuns(item.id).filter((r) => r.stage === item.stage && r.status === 'failed');
+    return runs.at(-1)?.error ?? null;
+  }
+
+  block(id: number, reason: string) {
+    this.store.patchItem(id, { status: 'blocked', blocked_reason: reason }, this.now());
+    this.event(id, 'blocked', { reason });
+  }
+
+  finish(id: number, status: 'done' | 'dropped' | 'cancelled', reason: string) {
+    this.store.patchItem(id, { status, blocked_reason: null }, this.now());
+    for (const d of this.store.openDecisions(id)) this.store.closeDecision(d.id, null, 'item finished', this.now());
+    this.store.addTrail(id, status, 0, reason, this.now());
+    this.event(id, status === 'done' ? 'done' : status, { reason });
+  }
+
+  // ------------------------------------------------------------ the driver (ENG-2)
+
+  startDriver(id: number) {
+    if (this.stopping || this.drivers.has(id)) return;
+    const ac = new AbortController();
+    const p = this.drive(id, ac.signal)
+      .catch((e: unknown) => {
+        if (e instanceof Aborted || ac.signal.aborted) return;
+        this.block(id, `internal error: ${(e as Error).message}`);
+      })
+      .finally(() => {
+        if (this.drivers.get(id)?.ac === ac) this.drivers.delete(id);
+      });
+    this.drivers.set(id, { ac, p });
+  }
+
+  async stopDriver(id: number) {
+    const d = this.drivers.get(id);
+    if (!d) return;
+    d.ac.abort(new Aborted());
+    this.drivers.delete(id);
+    await d.p;
+  }
+
+  isDriving(id: number) {
+    return this.drivers.has(id);
+  }
+
+  private async drive(id: number, signal: AbortSignal) {
+    for (;;) {
+      // yield to the event loop on every stage, so a loop of instant stages cannot starve it
+      await new Promise((r) => setImmediate(r));
+      if (signal.aborted) throw new Aborted();
+      const item = this.mustItem(id);
+      if (item.status !== 'active') return;
+      const stage = this.stageDef(item);
+      const visit = this.store.visits(id, item.stage);
+      let outcome: string | undefined;
+      for (let i = item.step_idx; i < stage.steps.length; i++) {
+        const step = stage.steps[i];
+        const cur = this.mustItem(id);
+        const env = exprEnv(this.store, this.flow(cur.version_id), cur, this.mode);
+        let skip = false;
+        try {
+          skip = !!step.when && !evalExpr(step.when, env);
+        } catch (e) {
+          this.block(id, `expression error in ${stage.id}.${step.id}.when: ${(e as Error).message}`);
+          return;
+        }
+        if (skip) {
+          this.recordSkip(cur, step, visit);
+          this.store.patchItem(id, { step_idx: i + 1 }, this.now());
+          continue;
+        }
+        const r = await this.runStep(cur, stage, step, visit, signal);
+        if (r === 'blocked') return;
+        if (!r.ok && !step.allow_failure) {
+          outcome = 'error';
+          break;
+        }
+        this.store.patchItem(id, { step_idx: i + 1 }, this.now());
+        if (r.outcome && r.outcome !== 'pass') {
+          outcome = r.outcome;
+          break;
+        }
+      }
+      if (!outcome) {
+        const g = await this.runGate(this.mustItem(id), stage, visit, signal);
+        if (g === 'blocked') return;
+        outcome = g;
+      }
+      if (signal.aborted) throw new Aborted();
+      const res = this.transition(this.mustItem(id), outcome);
+      if (res !== 'entered') return;
+    }
+  }
+
+  private recordSkip(item: Item, step: StepDef, visit: number) {
+    this.store.addStepRun({
+      item_id: item.id,
+      stage: item.stage,
+      visit,
+      entry: item.entry,
+      step: step.id,
+      actor: step.actor ?? null,
+      attempt: 0,
+      status: 'skipped',
+      outcome: null,
+      outputs: {},
+      session_id: null,
+      agent_session: null,
+      error: null,
+      nudges: 0,
+      started_at: this.now(),
+      ended_at: this.now(),
+    });
+  }
+
+  /** A step with retries and restart handling (ENG-3, ENG-13). */
+  private async runStep(item: Item, stage: StageDef, step: StepDef, visit: number, signal: AbortSignal): Promise<StepResult | 'blocked'> {
+    const prev = this.store.lastStepRun(item.id, step.id, stage.id);
+    const entry = item.entry;
+    let resume: StepRun | undefined;
+    let attempt = 1;
+    if (prev && prev.entry === entry && ['running', 'queued', 'waiting'].includes(prev.status)) {
+      // interrupted by a restart
+      const actor = step.actor ? this.flow(item.version_id).actors[step.actor] : undefined;
+      const rerunnable = step.on_restart === 'rerun' || (actor?.kind === 'script' && actor.idempotent);
+      if (step.kind === 'wait' || step.kind === 'human') resume = prev;
+      else if (step.kind === 'agent' && step.on_restart === 'resume' && prev.agent_session) resume = prev;
+      else if (step.on_restart === 'block' || (!rerunnable && step.kind !== 'agent')) {
+        this.store.patchStepRun(prev.id, { status: 'failed', error: 'interrupted by a restart', ended_at: this.now() });
+        this.block(item.id, `restart interrupted ${stage.id}.${step.id}, which is not safe to rerun`);
+        return 'blocked';
+      } else this.store.patchStepRun(prev.id, { status: 'cancelled', error: 'interrupted by a restart; rerun', ended_at: this.now() });
+      attempt = prev.attempt + (resume ? 0 : 1);
+    } else if (prev && prev.entry === entry && prev.status === 'passed') {
+      return { ok: true, outcome: prev.outcome ?? undefined };
+    } else if (prev && prev.entry === entry) attempt = prev.attempt + 1;
+    let last: StepResult = { ok: false, error: 'not run' };
+    for (; attempt <= step.retry + 1; attempt++) {
+      const run =
+        resume ??
+        this.store.addStepRun({
+          item_id: item.id,
+          stage: stage.id,
+          visit,
+          entry,
+          step: step.id,
+          actor: step.actor ?? step.actors?.join(',') ?? null,
+          attempt,
+          status: 'running',
+          outcome: null,
+          outputs: {},
+          session_id: null,
+          agent_session: null,
+          error: null,
+          nudges: 0,
+          started_at: this.now(),
+          ended_at: null,
+        });
+      const resuming = !!resume;
+      resume = undefined;
+      this.changed(item.id);
+      try {
+        last = await this.runOnce(this.mustItem(item.id), stage, step, run, signal, resuming);
+      } catch (e) {
+        if (e instanceof Aborted || signal.aborted) {
+          const cur = this.store.stepRun(run.id);
+          if (cur && !['passed', 'failed'].includes(cur.status)) this.store.patchStepRun(run.id, { status: 'cancelled', ended_at: this.now() });
+          throw new Aborted();
+        }
+        last = { ok: false, error: (e as Error).message };
+      }
+      this.store.patchStepRun(run.id, {
+        status: last.ok ? 'passed' : 'failed',
+        outcome: last.outcome ?? (last.ok ? 'pass' : 'error'),
+        error: last.error ?? null,
+        ended_at: this.now(),
+      });
+      if (last.ok) return last;
+      this.event(item.id, 'step_failed', { stage: stage.id, step: step.id, attempt, error: last.error });
+    }
+    return last;
+  }
+
+  private async runOnce(item: Item, stage: StageDef, step: StepDef, run: StepRun, signal: AbortSignal, resuming: boolean): Promise<StepResult> {
+    const wf = this.flow(item.version_id);
+    switch (step.kind) {
+      case 'script':
+        return this.runScript(item, step, run, wf.actors[step.actor as string] as ScriptActor, signal);
+      case 'agent':
+        return this.runAgent(item, stage, step, run, step.actor as string, signal, resuming);
+      case 'human':
+        return this.runHuman(item, stage, step, run, signal);
+      case 'wait':
+        return this.runWait(item, step, run, signal);
+      case 'parallel': {
+        const results = await Promise.all(
+          (step.actors ?? []).map((a) => {
+            const actor = wf.actors[a];
+            return actor.kind === 'script' ? this.runScript(item, step, run, actor, signal, a) : this.runAgent(item, stage, step, run, a, signal, false, a);
+          }),
+        );
+        const bad = results.find((r) => !r.ok);
+        return bad ? { ok: false, error: bad.error } : { ok: true };
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ sessions
+
+  sessionId(item: Item | null, name: string, run?: StepRun, suffix?: string): string {
+    const base = item ? `wi${item.id}-${name}` : name;
+    return `${base}${run ? `-r${run.id}` : ''}${suffix ? `-${suffix}` : ''}`.replace(/[^\w.-]/g, '_');
+  }
+
+  baseEnv(item: Item | null, sessionId: string, agent: boolean): Record<string, string> {
+    const wf = this.global();
+    const env = agent ? filterEnv(process.env, wf.security.env_deny) : (Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>);
+    return {
+      ...env,
+      ...noPushEnv(this.runDir),
+      WF_HOME: this.home,
+      WF_URL: this.url(),
+      WF_TOKEN: this.token,
+      WF_SESSION: sessionId,
+      WF_MODE: this.mode,
+      WF_TIME_SCALE: String(this.clock.scale),
+      ...(item
+        ? {
+            WF_ITEM: `WI-${item.id}`,
+            WF_ITEM_KEY: item.key ?? '',
+            WF_STAGE: item.stage,
+            WF_WORKSPACE: item.workspace ?? '',
+            WF_BRANCH: item.branch ?? '',
+            WF_BASE_BRANCH: item.base_branch,
+            WF_REPO: item.repo ?? '',
+            WF_ITEM_FIELDS: JSON.stringify({ ...item.fields, labels: item.labels, title: item.title, key: item.key, autonomy: item.autonomy, route: item.route }),
+            WF_CARRIED: JSON.stringify(item.carried),
+          }
+        : {}),
+    };
+  }
+
+  spawnSession(row: Omit<SessionRow, 'started_at' | 'ended_at' | 'last_output_at' | 'last_input_at' | 'exit_code' | 'log'>, argv: string[], cwd: string, env: Record<string, string>, append = false) {
+    const log = join(this.runDir, 'sessions', `${row.id}.log`);
+    const existing = this.store.session(row.id);
+    if (existing) this.store.patchSession(row.id, { state: 'running', ended_at: null, exit_code: null, agent_session: row.agent_session, started_at: this.now() });
+    else this.store.addSession({ ...row, log, started_at: this.now(), ended_at: null, last_output_at: null, last_input_at: null, exit_code: null });
+    const live = this.sessions.spawn({ id: row.id, argv, cwd, env, log, append: append || !!existing });
+    live.exited.then((code) => {
+      const cur = this.store.session(row.id);
+      if (cur && cur.state !== 'hibernated') this.store.patchSession(row.id, { state: 'ended', ended_at: this.now(), exit_code: code });
+      this.changed(row.item_id ?? undefined);
+    });
+    this.changed(row.item_id ?? undefined);
+    return live;
+  }
+
+  expand(s: string, item: Item | null): string {
+    const vars: Record<string, string> = {
+      WF_HOME: this.home,
+      WF_ITEM: item ? `WI-${item.id}` : '',
+      WF_WORKSPACE: item?.workspace ?? '',
+      WF_STAGE: item?.stage ?? '',
+      WF_BRANCH: item?.branch ?? '',
+      WF_MODE: this.mode,
+    };
+    return s.replace(/\$\{(WF_\w+)\}/g, (m, k: string) => vars[k] ?? m);
+  }
+
+  argvOf(cmd: string[] | string, item: Item | null, extra: string[] = []): string[] {
+    if (typeof cmd === 'string') return [this.global().defaults.shell, '-c', [this.expand(cmd, item), ...extra.map((a) => this.expand(a, item))].join(' ')];
+    return [...cmd, ...extra].map((a) => this.expand(a, item));
+  }
+
+  /** Run a command in a read-only session; resolves with exit code and stdout tail. */
+  async runCommand(
+    item: Item,
+    role: 'script' | 'check' | 'wait',
+    name: string,
+    argv: string[],
+    env: Record<string, string>,
+    timeoutMs: number,
+    signal: AbortSignal,
+    run?: StepRun,
+  ): Promise<{ code: number; tail: string; timedOut: boolean }> {
+    const id = this.sessionId(item, name, run);
+    const live = this.spawnSession(
+      { id, item_id: item.id, role, name, step_run: run?.id ?? null, actor: null, adapter: null, state: 'running', agent_session: null, interactive: 0, flags: {} },
+      argv,
+      item.workspace ?? this.home,
+      env,
+      role === 'wait',
+    );
+    let timedOut = false;
+    const grace = this.clock.ms(this.global().defaults.cancel_grace);
+    const t = setTimeout(() => {
+      timedOut = true;
+      void this.sessions.stop(id, grace);
+    }, timeoutMs);
+    const onAbort = () => void this.sessions.stop(id, grace);
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      const code = await live.exited;
+      if (signal.aborted) throw new Aborted();
+      return { code, tail: live.tail, timedOut };
+    } finally {
+      clearTimeout(t);
+      signal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  // ------------------------------------------------------------ scripts
+
+  private async runScript(item: Item, step: StepDef, run: StepRun, actor: ScriptActor, signal: AbortSignal, sub?: string): Promise<StepResult> {
+    const outFile = join(this.runDir, 'outputs', `${run.id}${sub ? `-${sub}` : ''}.json`);
+    mkdirSync(join(this.runDir, 'outputs'), { recursive: true });
+    rmSync(outFile, { force: true });
+    const env = { ...this.baseEnv(item, '', false), ...actor.env, WF_STEP: step.id, WF_OUTPUT: outFile, WF_INPUTS: JSON.stringify(this.inputs(item, step)) };
+    const r = await this.runCommand(
+      item,
+      'script',
+      sub ? `${step.id}-${sub}` : step.id,
+      this.argvOf(actor.run, item, step.args),
+      env,
+      this.clock.ms(step.timeout ?? actor.timeout),
+      signal,
+      run,
+    );
+    if (r.timedOut) return { ok: false, error: `timed out after ${step.timeout ?? actor.timeout}` };
+    let outputs: Record<string, unknown> = {};
+    if (existsSync(outFile)) {
+      try {
+        outputs = JSON.parse(readFileSync(outFile, 'utf8')) as Record<string, unknown>;
+      } catch (e) {
+        return { ok: false, error: `bad $WF_OUTPUT JSON: ${(e as Error).message}` };
+      }
+    }
+    const outcome = typeof outputs.outcome === 'string' ? outputs.outcome : undefined;
+    this.store.patchStepRun(run.id, { outputs: { ...this.store.stepRun(run.id)?.outputs, ...outputs } });
+    if (r.code !== 0) return { ok: false, error: `exit code ${r.code}: ${lastLines(r.tail)}` };
+    if (outcome && step.outcomes && !step.outcomes.includes(outcome) && outcome !== 'pass') return { ok: false, error: `outcome '${outcome}' is not one of ${step.outcomes.join(', ')}` };
+    return { ok: true, outcome };
+  }
+
+  inputs(item: Item, step: StepDef): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [k, ref] of Object.entries(step.inputs)) out[k] = ref.startsWith('carried.') ? item.carried[ref.slice(8)] : resolveRef(this.store, item, ref.split('.'));
+    return out;
+  }
+
+  // ------------------------------------------------------------ agents (AGT-2, ENG-5)
+
+  schema(path: string): Record<string, unknown> {
+    return JSON.parse(readFileSync(resolve(this.home, path), 'utf8')) as Record<string, unknown>;
+  }
+
+  private validators = new Map<string, ReturnType<InstanceType<typeof Ajv>['compile']>>();
+
+  validateOutputs(step: StepDef, outputs: Record<string, unknown>): string[] {
+    const errs: string[] = [];
+    for (const [name, path] of Object.entries(step.output)) {
+      if (!(name in outputs)) {
+        errs.push(`missing output '${name}'`);
+        continue;
+      }
+      try {
+        let v = this.validators.get(path);
+        if (!v) {
+          v = this.ajv.compile(this.schema(path));
+          this.validators.set(path, v);
+        }
+        if (!v(outputs[name])) for (const e of v.errors ?? []) errs.push(`${name}${e.instancePath}: ${e.message}`);
+      } catch (e) {
+        errs.push(`${name}: schema ${path} cannot be used: ${(e as Error).message}`);
+      }
+    }
+    return errs;
+  }
+
+  adapterFor(item: Item | null, actorId: string, adapter: string): string {
+    const src = item ? this.global().sources[item.source] : undefined;
+    return this.overrides[actorId] ?? this.overrides['*'] ?? src?.actor_overrides[actorId] ?? src?.actor_overrides['*'] ?? adapter;
+  }
+
+  agentPrompt(item: Item, stage: StageDef, step: StepDef): string {
+    const wf = this.flow(item.version_id);
+    const env = exprEnv(this.store, wf, item, this.mode);
+    const body = step.prompt ? renderTemplate(readFileSync(resolve(this.home, step.prompt), 'utf8'), env) : '';
+    const outs = Object.keys(step.output);
+    return [
+      body.trim(),
+      '',
+      `--- wf ---`,
+      `Item ${item.name} (WI-${item.id}), stage ${stage.id}, step ${step.id}. Workspace: ${item.workspace ?? '(none)'}.`,
+      `Read the full context with the wf_context tool. When finished, call wf_submit` +
+        (outs.length ? ` with outputs ${outs.join(', ')}` : '') +
+        (step.outcomes ? ` and an outcome (${step.outcomes.join(' | ')})` : '') +
+        '. Never push, fetch or call remote services.',
+    ].join('\n');
+  }
+
+  private async runAgent(item: Item, stage: StageDef, step: StepDef, run: StepRun, actorId: string, signal: AbortSignal, resuming: boolean, sub?: string): Promise<StepResult> {
+    const wf = this.flow(item.version_id);
+    const g = this.global();
+    const actor = effectiveActor(wf.actors[actorId] as AgentActor, item.autonomy);
+    const adapter = this.adapterFor(item, actorId, actor.adapter);
+    const release = await this.admission.acquire(signal, () => {
+      this.store.patchStepRun(run.id, { status: 'queued' });
+      this.changed(item.id);
+    });
+    try {
+      this.store.patchStepRun(run.id, { status: 'running' });
+      const sid = this.sessionId(item, sub ? `${step.id}-${sub}` : step.id, run);
+      // session context: fresh, continue (this step's last session), or resume another step's
+      let resumeId: string | null = resuming ? run.agent_session : null;
+      const sc = step.session?.context ?? 'fresh';
+      if (!resumeId && sc === 'continue') resumeId = this.store.stepRuns(item.id).filter((r) => r.step === step.id && r.id !== run.id && r.agent_session).at(-1)?.agent_session ?? null;
+      if (!resumeId && typeof sc === 'object') resumeId = this.store.stepRuns(item.id).filter((r) => r.step === sc.resume && r.agent_session).at(-1)?.agent_session ?? null;
+      const launch = buildLaunch({
+        actor,
+        adapter,
+        adapterDef: g.adapters[adapter],
+        level: item.autonomy,
+        prompt: this.agentPrompt(item, stage, step),
+        resume: resumeId,
+        home: this.home,
+        env: { ...this.baseEnv(item, sid, true), WF_STEP: step.id },
+        disallowed: g.security.agent_disallowed_commands,
+        mockFile: actor.mock,
+        role: 'step',
+      });
+      this.store.patchStepRun(run.id, { session_id: sid, agent_session: launch.agentSession });
+      let finish!: (r: StepResult) => void;
+      const done = new Promise<StepResult>((r) => {
+        finish = r;
+      });
+      let submitted = false;
+      const quiet = this.clock.ms(g.defaults.person_quiet);
+      this.submitters.set(sid, (payload) => {
+        if (submitted) return { ok: false, message: 'already submitted' };
+        const outputs = payload.outputs ?? {};
+        const errs = this.validateOutputs(step, outputs);
+        if (payload.outcome && step.outcomes && !step.outcomes.includes(payload.outcome) && payload.outcome !== 'pass')
+          errs.push(`outcome '${payload.outcome}' is not one of ${step.outcomes.join(', ')}`);
+        const cur = this.store.stepRun(run.id) as StepRun;
+        if (errs.length) {
+          const nudges = cur.nudges + 1;
+          this.store.patchStepRun(run.id, { nudges });
+          if (nudges > g.defaults.output_nudges) {
+            submitted = true;
+            finish({ ok: false, error: `invalid outputs after ${g.defaults.output_nudges} nudges: ${errs.join('; ')}` });
+            return { ok: false, message: `invalid outputs; the step failed: ${errs.join('; ')}` };
+          }
+          return { ok: false, message: `invalid outputs, fix them and call wf_submit again: ${errs.join('; ')}` };
+        }
+        if (step.session?.talk === 'required' && !this.store.session(sid)?.last_input_at)
+          return { ok: false, message: 'a person must talk to you before you can finish: ask them and wait for their answer' };
+        this.store.patchStepRun(run.id, { outputs: { ...cur.outputs, ...outputs }, outcome: payload.outcome ?? null });
+        submitted = true;
+        const live = this.sessions.get(sid);
+        const typing = live && live.personInputAt && this.now() - live.personInputAt < quiet;
+        void (async () => {
+          try {
+            if (typing || step.session?.complete === 'person') {
+              const kind = step.session?.complete === 'person' ? 'complete' : 'held';
+              const d = this.openDecision(item, kind, `${step.id}`, kind === 'held' ? 'The agent finished while you were typing. Release it when you are done.' : 'Click Done when the agent has finished.', ['done']);
+              await this.waitDecision(d, signal);
+            }
+            this.event(item.id, 'step_done', { step: step.id, outcome: payload.outcome ?? 'pass' });
+            finish({ ok: true, outcome: payload.outcome });
+          } catch {
+            finish({ ok: false, error: 'cancelled' });
+          }
+        })();
+        return { ok: true, message: 'accepted' };
+      });
+      const live = this.spawnSession(
+        {
+          id: sid,
+          item_id: item.id,
+          role: 'step',
+          name: sub ? `${step.id}/${sub}` : step.id,
+          step_run: run.id,
+          actor: actorId,
+          adapter,
+          state: 'running',
+          agent_session: launch.agentSession,
+          interactive: 1,
+          flags: { permissions: actor.permissions, talk: step.session?.talk ?? null, prompt_patterns: g.adapters[adapter]?.prompt_patterns ?? [] },
+        },
+        launch.argv,
+        item.workspace ?? this.home,
+        launch.env,
+        resuming,
+      );
+      if (step.session?.talk === 'required') this.event(item.id, 'talk_required', { step: step.id });
+      const timeoutMs = this.clock.ms(step.timeout ?? g.defaults.timeout);
+      const timer = setTimeout(() => finish({ ok: false, error: `timed out after ${step.timeout ?? g.defaults.timeout}` }), timeoutMs);
+      live.exited.then((code) => {
+        if (!submitted) finish({ ok: false, error: `agent exited (code ${code}) without submitting` });
+      });
+      const onAbort = () => finish({ ok: false, error: 'cancelled' });
+      signal.addEventListener('abort', onAbort, { once: true });
+      const res = await done;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      this.submitters.delete(sid);
+      // stay open to talk to for available.until, then stop
+      const until = step.session?.available_until;
+      const grace = this.clock.ms(g.defaults.cancel_grace);
+      if (until && res.ok && !signal.aborted) setTimeout(() => void this.sessions.stop(sid, grace), this.clock.ms(until));
+      else await this.sessions.stop(sid, grace);
+      if (signal.aborted) throw new Aborted();
+      return res;
+    } finally {
+      release();
+    }
+  }
+
+  // ------------------------------------------------------------ people and decisions
+
+  openDecision(item: Item, kind: Decision['kind'], ref: string, prompt: string | null, choices: string[], data: Record<string, unknown> = {}, dueAt: number | null = null): Decision {
+    const visit = this.store.visits(item.id, item.stage);
+    const existing = this.store.findDecision(item.id, kind, item.entry, ref);
+    if (existing && (existing.status === 'open' || kind === 'approval' || kind === 'person')) return existing;
+    const d = this.store.addDecision({ item_id: item.id, kind, stage: item.stage, visit, entry: item.entry, ref, prompt, choices, data, created_at: this.now(), due_at: dueAt });
+    if (kind === 'approval' || kind === 'person') this.event(item.id, 'gate_opened', { decision: d.id, ref, choices });
+    else this.changed(item.id);
+    return d;
+  }
+
+  waitDecision(d: Decision, signal: AbortSignal): Promise<Decision> {
+    const cur = this.store.decision(d.id) as Decision;
+    if (cur.status === 'closed') return Promise.resolve(cur);
+    return new Promise((res, rej) => {
+      const onAbort = () => {
+        this.waiters.delete(d.id);
+        rej(new Aborted());
+      };
+      this.waiters.set(d.id, (x) => {
+        signal.removeEventListener('abort', onAbort);
+        res(x);
+      });
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  /** Settle an open decision. */
+  decide(decisionId: number, choice: string, comment?: string | null): Decision {
+    const d = this.store.decision(decisionId);
+    if (!d) throw new Error(`no decision ${decisionId}`);
+    if (d.status !== 'open') throw new Error(`decision ${decisionId} is already settled`);
+    if (d.choices.length && !d.choices.includes(choice)) throw new Error(`'${choice}' is not one of ${d.choices.join(', ')}`);
+    const rule = d.data.comment as 'optional' | 'required' | { required_if: string[] } | undefined;
+    const needComment = rule === 'required' || (typeof rule === 'object' && rule?.required_if?.includes(choice));
+    if (needComment && !comment?.trim()) throw new Error(`a comment is required for '${choice}'`);
+    this.store.closeDecision(d.id, choice, comment ?? null, this.now());
+    const closed = this.store.decision(d.id) as Decision;
+    this.event(d.item_id, 'decided', { decision: d.id, kind: d.kind, ref: d.ref, choice, comment: comment ?? null });
+    this.waiters.get(d.id)?.(closed);
+    this.waiters.delete(d.id);
+    return closed;
+  }
+
+  private async runHuman(item: Item, stage: StageDef, step: StepDef, run: StepRun, signal: AbortSignal): Promise<StepResult> {
+    const actor = this.flow(item.version_id).actors[step.actor as string];
+    const prompt = step.prompt && existsSync(resolve(this.home, step.prompt)) ? readFileSync(resolve(this.home, step.prompt), 'utf8') : (actor.kind === 'human' ? actor.description : undefined) ?? `${stage.title}: ${step.id}`;
+    const d = this.openDecision(item, 'person', step.id, prompt, step.outcomes ?? ['pass'], { step_run: run.id });
+    this.store.patchStepRun(run.id, { status: 'waiting' });
+    this.changed(item.id);
+    const closed = await this.waitDecision(d, signal);
+    this.store.patchStepRun(run.id, { outputs: { decision: closed.choice, comment: closed.comment } });
+    return { ok: true, outcome: closed.choice ?? 'pass' };
+  }
+
+  // ------------------------------------------------------------ waits (WF-10, ENG-11)
+
+  private async runWait(item: Item, step: StepDef, run: StepRun, signal: AbortSignal): Promise<StepResult> {
+    const w = step.wait as NonNullable<StepDef['wait']>;
+    this.store.patchStepRun(run.id, { status: 'waiting' });
+    const due = w.timeout ? run.started_at + this.clock.ms(w.timeout.after) : null;
+    const d = this.openDecision(item, 'wait', step.id, `Waiting: ${step.id}`, [...new Set([...w.person_outcomes, ...w.outcomes, ...(w.timeout ? [w.timeout.outcome] : [])])], { on: w.on, step_run: run.id }, due);
+    const forced = this.waitDecision(d, signal).then((x) => x.choice as string);
+    const ac = new AbortController();
+    const stopAll = () => ac.abort(new Aborted());
+    signal.addEventListener('abort', stopAll, { once: true });
+    const poll = (async (): Promise<string> => {
+      let failures = 0;
+      for (;;) {
+        if (due && this.now() >= due) return (w.timeout as { outcome: string }).outcome;
+        const r = await this.runCommand(item, 'wait', step.id, this.argvOf(w.until, item), this.baseEnv(item, '', false), this.clock.ms('PT10M'), ac.signal, run);
+        const out = lastLines(r.tail, 1).trim();
+        if (r.code === 0 && w.outcomes.includes(out)) return out;
+        if (r.code !== 0 && ++failures > step.retry && step.retry > 0) throw new Error(`poll failed ${failures} times`);
+        const wait = this.clock.ms(w.every);
+        await this.clock.sleep(due ? Math.min(wait, Math.max(0, due - this.now())) : wait, ac.signal);
+      }
+    })();
+    try {
+      const outcome = await Promise.race([forced, poll]);
+      if (this.store.decision(d.id)?.status === 'open') this.store.closeDecision(d.id, outcome, 'settled by poll', this.now());
+      this.waiters.delete(d.id);
+      return { ok: true, outcome };
+    } catch (e) {
+      if (signal.aborted) throw new Aborted();
+      return { ok: false, error: (e as Error).message };
+    } finally {
+      stopAll();
+      signal.removeEventListener('abort', stopAll);
+      poll.catch(() => {});
+      forced.catch(() => {});
+    }
+  }
+
+  // ------------------------------------------------------------ gates (WF-11)
+
+  private async runGate(item: Item, stage: StageDef, visit: number, signal: AbortSignal): Promise<string | 'blocked'> {
+    for (const [i, cond] of stage.gate.entries()) {
+      const cur = this.mustItem(item.id);
+      let r: string;
+      try {
+        r = await this.runCond(cur, stage, visit, cond, i, signal);
+      } catch (e) {
+        if (e instanceof Aborted || signal.aborted) throw new Aborted();
+        this.block(item.id, `gate ${stage.id}[${i}]: ${(e as Error).message}`);
+        return 'blocked';
+      }
+      if (r !== 'pass') return r;
+    }
+    return 'pass';
+  }
+
+  private async runCond(item: Item, stage: StageDef, visit: number, cond: GateCond, idx: number, signal: AbortSignal): Promise<string> {
+    const env = exprEnv(this.store, this.flow(item.version_id), item, this.mode);
+    const forcedOpen = cond.kind === 'approval' && item.escalate > 0;
+    if (cond.when && !evalExpr(cond.when, env) && !forcedOpen) return 'pass';
+    switch (cond.kind) {
+      case 'check': {
+        const r = await this.runCommand(item, 'check', `${stage.id}-check${idx}`, this.argvOf(cond.check, item), this.baseEnv(item, '', false), this.clock.ms(cond.timeout ?? 'PT30M'), signal);
+        return r.code === 0 && !r.timedOut ? 'pass' : cond.else;
+      }
+      case 'verdict': {
+        const run = this.store.stepRuns(item.id).filter((r) => r.step === cond.step && r.entry === item.entry && r.status === 'passed').at(-1);
+        const out = run?.outputs[cond.output];
+        const value = out && typeof out === 'object' ? (out as Record<string, unknown>)[cond.field] : out;
+        if (value === undefined) throw new Error(`no ${cond.output}.${cond.field} from step ${cond.step}`);
+        const outcome = cond.map[String(value)] ?? String(value);
+        this.event(item.id, 'verdict', { step: cond.step, value, outcome });
+        return outcome;
+      }
+      case 'any': {
+        for (const [j, c] of cond.of.entries()) if ((await this.runCond(item, stage, visit, c, idx * 10 + j, signal)) === 'pass') return 'pass';
+        return cond.else;
+      }
+      case 'approval': {
+        // standing orders pre-decide the next approval of a stage
+        const so = item.standing_orders[stage.id];
+        const allVerdictsPass = stage.gate.filter((g) => g.kind === 'verdict').length > 0 && this.store.stepRuns(item.id).filter((r) => r.entry === item.entry && r.status === 'failed').length === 0;
+        const d = this.openDecision(item, 'approval', cond.id, cond.prompt ? renderTemplate(readFileSync(resolve(this.home, cond.prompt), 'utf8'), env) : `${stage.title}: approve?`, cond.choices, {
+          comment: cond.comment,
+          map: cond.map,
+        });
+        if (item.escalate > 0) this.store.patchItem(item.id, { escalate: 0 }, this.now());
+        if (so && d.status === 'open' && (so.if === 'always' || allVerdictsPass)) {
+          const orders = { ...item.standing_orders };
+          delete orders[stage.id];
+          this.store.patchItem(item.id, { standing_orders: orders }, this.now());
+          this.decide(d.id, so.choice, 'standing order');
+        }
+        const closed = await this.waitDecision(d, signal);
+        const choice = closed.choice as string;
+        return cond.map[choice] ?? (choice === 'approve' ? 'pass' : choice);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ restart (ENG-13)
+
+  start() {
+    for (const s of this.store.sessions()) {
+      if (['running', 'starting', 'idle', 'queued'].includes(s.state) && !this.sessions.get(s.id))
+        this.store.patchSession(s.id, { state: s.role === 'coordinator' || s.role === 'global' ? 'hibernated' : 'ended', ended_at: this.now() });
+    }
+    for (const it of this.store.items()) if (it.status === 'active') this.startDriver(it.id);
+  }
+
+  async shutdown() {
+    this.stopping = true;
+    const ds = [...this.drivers.values()];
+    for (const d of ds) d.ac.abort(new Aborted());
+    await this.sessions.stopAll(1000);
+    await Promise.allSettled(ds.map((d) => d.p));
+  }
+
+  /** Stop and restart an item's driver around a state change. */
+  async restartItem(id: number, mutate: () => void) {
+    await this.stopDriver(id);
+    for (const s of this.store.sessions(id)) if (s.role !== 'coordinator' && this.sessions.get(s.id)) await this.sessions.stop(s.id, this.clock.ms(this.global().defaults.cancel_grace));
+    for (const r of this.store.activeStepRuns(id)) this.store.patchStepRun(r.id, { status: 'cancelled', ended_at: this.now() });
+    for (const d of this.store.openDecisions(id)) if (['approval', 'person', 'held', 'complete', 'wait', 'talk'].includes(d.kind)) this.store.closeDecision(d.id, null, 'superseded', this.now());
+    mutate();
+    const it = this.mustItem(id);
+    if (it.status === 'active') this.startDriver(id);
+    this.changed(id);
+  }
+
+  // ------------------------------------------------------------ views
+
+  progress(item: Item): { phase: string; state: 'done' | 'current' | 'todo'; gate: boolean }[] {
+    const wf = this.flow(item.version_id);
+    const line = this.line(item).map((s) => wf.stages[s]).filter((s) => s.progress === 'show');
+    const phases: { phase: string; stages: StageDef[] }[] = [];
+    for (const s of line) {
+      const last = phases.at(-1);
+      if (last && last.phase === s.phase) last.stages.push(s);
+      else phases.push({ phase: s.phase, stages: [s] });
+    }
+    const final = FINAL.includes(item.status);
+    const curIdx = phases.findIndex((p) => p.stages.some((s) => s.id === item.stage));
+    return phases.map((p, i) => ({
+      phase: p.phase,
+      state: final && item.status === 'done' ? 'done' : i < curIdx ? 'done' : i === curIdx ? 'current' : 'todo',
+      gate: p.stages.some((s) => s.gate.some((g) => g.kind === 'approval') || s.steps.some((st) => st.kind === 'human')),
+    }));
+  }
+
+  diffOf(item: Item, attempt: boolean, stat: boolean): string {
+    if (!item.workspace || !item.branch) return '';
+    const base = attempt ? (item.stage_base ?? mergeBase(item.workspace, item.base_branch)) : mergeBase(item.workspace, item.base_branch);
+    return diff(item.workspace, base, stat);
+  }
+
+  purge(id: number) {
+    const it = this.mustItem(id);
+    if (!FINAL.includes(it.status)) throw new Error(`WI-${id} is not final; cancel it first`);
+    if (it.workspace) {
+      removeWorkspace(it.repo, it.workspace);
+      rmSync(it.workspace, { recursive: true, force: true });
+    }
+    this.store.patchItem(id, { workspace: null }, this.now());
+    this.event(id, 'purged', {});
+  }
+
+  writeToken(token: string) {
+    const f = join(this.runDir, 'server.token');
+    writeFileSync(f, token, { mode: 0o600 });
+  }
+
+  itemView = itemView;
+}
+
+export function lastLines(s: string, n = 3): string {
+  // strip ANSI escapes
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI
+  const clean = s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '');
+  return clean.trim().split('\n').slice(-n).join(' | ');
+}

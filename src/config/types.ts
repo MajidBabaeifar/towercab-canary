@@ -1,0 +1,199 @@
+// The normalised workflow model the engine runs on (WF-1..WF-13).
+
+export type Command = string[] | string;
+
+export interface SourceDef {
+  id: string;
+  kind: 'manual' | 'mock' | 'plugin';
+  path?: string;
+  module?: string;
+  options?: Record<string, unknown>;
+  autonomy_from?: { label?: string; field?: string };
+  require_autonomy?: boolean;
+  accept?: string;
+  accept_reason?: string;
+  defaults: { repo?: string; base_branch?: string; priority?: number; labels?: string[] };
+  branch: string;
+  actor_overrides: Record<string, 'mock'>;
+  workflow?: string;
+}
+
+export interface AgentActor {
+  id: string;
+  kind: 'agent';
+  adapter: string;
+  model?: string;
+  permissions: 'read_only' | 'edit' | 'auto';
+  args: string[];
+  per_level: Record<string, Partial<Pick<AgentActor, 'model' | 'permissions' | 'args'>>>;
+  command?: Command;
+  mock?: string;
+  writes?: string[];
+  env: Record<string, string>;
+}
+export interface ScriptActor {
+  id: string;
+  kind: 'script';
+  run: Command;
+  timeout: string;
+  idempotent: boolean;
+  writes?: string[];
+  env: Record<string, string>;
+}
+export interface HumanActor {
+  id: string;
+  kind: 'human';
+  description?: string;
+}
+export type ActorDef = AgentActor | ScriptActor | HumanActor;
+
+export interface AdapterDef {
+  command?: Command;
+  extra_args: string[];
+  env: Record<string, string>;
+  prompt_patterns: string[];
+}
+
+export interface SessionDef {
+  context: 'fresh' | 'continue' | { resume: string };
+  talk?: 'required';
+  complete?: 'person';
+  available_until?: string;
+}
+
+export interface WaitDef {
+  until: Command;
+  every: string;
+  outcomes: string[];
+  person_outcomes: string[];
+  timeout?: { after: string; outcome: string };
+  on: 'person' | 'system';
+}
+
+export interface StepDef {
+  id: string;
+  kind: 'agent' | 'script' | 'human' | 'parallel' | 'wait';
+  actor?: string;
+  actors?: string[];
+  prompt?: string;
+  session?: SessionDef;
+  args: string[];
+  wait?: WaitDef;
+  when?: string;
+  retry: number;
+  timeout?: string;
+  idle_timeout?: string;
+  allow_failure: boolean;
+  on_restart: 'rerun' | 'resume' | 'block';
+  /** named outputs → schema path (relative to home) */
+  output: Record<string, string>;
+  /** outcome enum: the step may end the stage with one of these */
+  outcomes?: string[];
+  inputs: Record<string, string>;
+}
+
+export type GateCond =
+  | { kind: 'check'; when?: string; check: Command; else: string; timeout?: string }
+  | { kind: 'verdict'; when?: string; step: string; output: string; field: string; map: Record<string, string> }
+  | { kind: 'any'; when?: string; of: GateCond[]; else: string }
+  | {
+      kind: 'approval';
+      when?: string;
+      id: string;
+      prompt?: string;
+      choices: string[];
+      map: Record<string, string>;
+      comment: 'optional' | 'required' | { required_if: string[] };
+      by: 'person';
+    };
+
+export interface EdgeTarget {
+  to: string;
+  carry: Record<string, string>;
+  reset_visits?: boolean | string[];
+}
+export type Edge = EdgeTarget | { branches: (EdgeTarget & { if?: string })[] };
+
+export interface StageDef {
+  id: string;
+  title: string;
+  phase: string;
+  description?: string;
+  progress: 'show' | 'hide';
+  steps: StepDef[];
+  gate: GateCond[];
+  on: Record<string, Edge>;
+  max_visits: number | 'unbounded';
+  on_exhausted?: Edge;
+}
+
+export interface RouteDef {
+  id: string;
+  title: string;
+  when?: string;
+  type?: string;
+  stages: string[];
+}
+
+export interface AgentHostDef {
+  actor: string;
+  prompt: string;
+  inform: string[];
+  debounce: string;
+  relay_timeout: string;
+  hibernate_after: string;
+  final_grace: string;
+  own_initiative: boolean;
+  max_own_actions_per_hour: number;
+  edits: 'never' | 'while_no_writer';
+}
+
+export interface NamingDef {
+  key?: { field: string };
+  type?: { labels?: string; field?: string; map?: Record<string, string>; default?: string };
+  hint?: { field: string; refine: 'coordinator' | 'none' };
+}
+
+export interface Defaults {
+  session: SessionDef;
+  retry: number;
+  timeout: string;
+  idle_timeout: string;
+  max_visits: number | 'unbounded';
+  workspace: 'worktree' | 'none';
+  repo?: string;
+  base_branch: string;
+  shell: string;
+  lint: Record<string, 'off' | 'warn' | 'error'>;
+  person_quiet: string;
+  output_nudges: number;
+  cancel_grace: string;
+}
+
+export interface Workflow {
+  version: 1 | 2;
+  name: string;
+  description?: string;
+  variables: Record<string, unknown>;
+  sources: Record<string, SourceDef>;
+  actors: Record<string, ActorDef>;
+  adapters: Record<string, AdapterDef>;
+  autonomy: { levels: string[]; default: string; raise_after_start: 'allow' | 'refuse' };
+  limits: { max_running_sessions: number; max_live_coordinators: number };
+  security: { unsafe_agent_args: 'refuse' | 'allow'; env_deny: string[]; agent_disallowed_commands: string[] };
+  defaults: Defaults;
+  workflows: RouteDef[];
+  coordinator?: AgentHostDef;
+  global?: AgentHostDef;
+  naming?: NamingDef;
+  stages: Record<string, StageDef>;
+}
+
+export interface Diagnostic {
+  code: string;
+  message: string;
+  file: string;
+  line: number;
+  col: number;
+  severity: 'error' | 'warning';
+}
