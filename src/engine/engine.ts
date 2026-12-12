@@ -132,7 +132,7 @@ export class Engine extends EventEmitter {
   private waiters = new Map<number, (d: Decision) => void>();
   submitters = new Map<string, SubmitHandler>();
   private ajv = new Ajv({ allErrors: true, strict: false });
-  private stopping = false;
+  stopping = false;
 
   constructor(o: EngineOpts) {
     super();
@@ -547,7 +547,7 @@ export class Engine extends EventEmitter {
       return { ok: true, outcome: prev.outcome ?? undefined };
     } else if (prev && prev.entry === entry) attempt = prev.attempt + 1;
     let last: StepResult = { ok: false, error: 'not run' };
-    for (; attempt <= step.retry + 1; attempt++) {
+    for (let tries = 0; tries <= step.retry; tries++, attempt++) {
       const run =
         resume ??
         this.store.addStepRun({
@@ -575,12 +575,14 @@ export class Engine extends EventEmitter {
         last = await this.runOnce(this.mustItem(item.id), stage, step, run, signal, resuming);
       } catch (e) {
         if (e instanceof Aborted || signal.aborted) {
+          // on shutdown the run stays running, so a restart knows it was interrupted (ENG-13)
           const cur = this.store.stepRun(run.id);
-          if (cur && !['passed', 'failed'].includes(cur.status)) this.store.patchStepRun(run.id, { status: 'cancelled', ended_at: this.now() });
+          if (!this.stopping && cur && !['passed', 'failed'].includes(cur.status)) this.store.patchStepRun(run.id, { status: 'cancelled', ended_at: this.now() });
           throw new Aborted();
         }
         last = { ok: false, error: (e as Error).message };
       }
+      if (this.stopping) throw new Aborted();
       this.store.patchStepRun(run.id, {
         status: last.ok ? 'passed' : 'failed',
         outcome: last.outcome ?? (last.ok ? 'pass' : 'error'),
@@ -653,6 +655,7 @@ export class Engine extends EventEmitter {
   }
 
   spawnSession(row: Omit<SessionRow, 'started_at' | 'ended_at' | 'last_output_at' | 'last_input_at' | 'exit_code' | 'log'>, argv: string[], cwd: string, env: Record<string, string>, append = false) {
+    if (this.stopping) throw new Aborted();
     const log = join(this.runDir, 'sessions', `${row.id}.log`);
     const existing = this.store.session(row.id);
     if (existing) this.store.patchSession(row.id, { state: 'running', ended_at: null, exit_code: null, agent_session: row.agent_session, started_at: this.now() });

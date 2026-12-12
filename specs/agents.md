@@ -1,6 +1,6 @@
 # Agents and sessions
 
-Status: Draft
+Status: Live
 Prefix: AGT
 
 ## Purpose
@@ -14,7 +14,8 @@ coordinator; one global agent sees all items. Agents change things only with the
 
 Every agent and script runs in its own terminal that a person can attach to and type into.
 
-- A PTY per session (`node-pty`); output is kept as a replay log under `run/sessions/`.
+- A PTY per session (`@homebridge/node-pty-prebuilt-multiarch`, so no compiler is needed); output
+  is kept as a replay log under `run/sessions/<session>.log`.
 - Verified by: `sessions: output is captured and replayable`
 
 ### AGT-2 · Adapters
@@ -32,8 +33,10 @@ An adapter says how an agent CLI is started.
 
 Each item has one long-lived coordinator session that hears about important events.
 
-- Events in `inform` are sent when the coordinator is idle and nobody typed in `person_quiet`,
-  after `debounce`. At most `max_live_coordinators` are live; a crashed one restarts.
+- Events in `inform` are queued and typed in as one batch after `debounce`, once the coordinator
+  has been quiet for 1.5 s, nobody typed in `person_quiet`, and the person has no unsent line in
+  that terminal. At most `max_live_coordinators` are live (the stalest unviewed one hibernates to
+  make room); a crashed one restarts, at most 3 times in 10 minutes.
 - Verified by: `coordinator: informs are debounced and sent when idle`
 
 ### AGT-4 · Hibernate and wake
@@ -75,5 +78,7 @@ Agents may only do harmless things on their own; anything else needs the owner's
 
 - Own initiative: read, message, ask, note, rename, escalate, rerun failed steps, lower autonomy
   (`max_own_actions_per_hour`). Any other action must quote a recent owner prompt asking for it
-  (seen in that session in the last hour), or become a proposal the owner confirms.
+  (`owner_quote`, a line the person sent in that session in the last hour), or it becomes a
+  proposal the owner confirms or dismisses. `shell` agents cannot see owner prompts and always
+  propose.
 - Verified by: `owner word: other actions need a quote or become a proposal`

@@ -434,7 +434,7 @@ function buildDefaults(ctx: Ctx, d: Obj): Defaults {
   if (ws !== 'worktree' && ws !== 'none') ctx.err(['defaults', 'workspace'], 'E103', 'must be worktree or none');
   const mv = d.max_visits ?? d.visit_caps ?? 'unbounded';
   return {
-    session: buildSession(ctx, ['defaults', 'session'], d.session) ?? { context: 'fresh' },
+    session: buildSession(ctx, ['defaults', 'session'], d.session),
     retry: Number(d.retry ?? d.retries ?? 0),
     timeout: dur(ctx, ['defaults', 'timeout'], d.timeout ?? d.timeouts, 'PT2H'),
     idle_timeout: dur(ctx, ['defaults', 'idle_timeout'], d.idle_timeout, 'PT10M'),
@@ -728,7 +728,7 @@ function buildStep(ctx: Ctx, path: Path, s: Obj, actors: Record<string, ActorDef
       if (s.prompt === undefined) ctx.err([...path, 'prompt'], 'E102', 'an agent step needs a prompt');
       session = buildSession(ctx, [...path, 'session'], s.session);
       if (!session && !defaults.session) ctx.err([...path, 'session'], 'E102', 'an agent step needs session.context (here or in defaults.session)');
-      session = session ?? defaults.session;
+      session = session ? { ...defaults.session, ...session } : defaults.session;
     }
     if (kind === 'human' && (s.outcomes === undefined || !Array.isArray(s.outcomes)))
       ctx.err([...path, 'outcomes'], 'E102', 'a person step lists its outcomes');

@@ -1,6 +1,6 @@
 # Workflow file
 
-Status: Draft
+Status: Live
 Prefix: WF
 
 ## Purpose

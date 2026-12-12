@@ -155,7 +155,7 @@ export interface NamingDef {
 }
 
 export interface Defaults {
-  session: SessionDef;
+  session?: SessionDef;
   retry: number;
   timeout: string;
   idle_timeout: string;

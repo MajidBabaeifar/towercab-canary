@@ -1,6 +1,6 @@
 # CLI
 
-Status: Draft
+Status: Live
 Prefix: CLI
 
 ## Purpose

@@ -1,6 +1,6 @@
 # Delivery example
 
-Status: Draft
+Status: Live
 Prefix: DEL
 
 ## Purpose
@@ -15,7 +15,8 @@ Spec, plan and build each loop with a verifier, with person gates, then a merge 
 
 - Builder stage + verifier stage, at most 3 rounds each, person gates G1 (spec), G2 (plan), G3
   (build); then a merge request, a person's merge and a staging watch.
-- Verified by: `delivery: example validates`, `delivery: direct route reaches done with mocks`
+- Verified by: `delivery: example validates`, `delivery: direct route reaches done with mocks`,
+  `e2e: every delivery fixture reaches its end with mock agents`
 
 ### DEL-2 · Sources
 

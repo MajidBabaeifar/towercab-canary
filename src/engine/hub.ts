@@ -68,7 +68,10 @@ export class Hub {
     this.e = e;
     e.on('event', (ev: { item: number | null; type: string; data: Record<string, unknown> }) => this.onEvent(ev));
     e.on('item-created', (id: number) => {
-      if (this.e.global().coordinator) void this.startCoordinator(id).catch((err) => this.e.event(id, 'coordinator_failed', { error: (err as Error).message }));
+      if (this.e.global().coordinator)
+        void this.startCoordinator(id).catch((err) => {
+          if (!this.e.stopping) this.e.event(id, 'coordinator_failed', { error: (err as Error).message });
+        });
     });
   }
 
@@ -278,6 +281,8 @@ export class Hub {
       if (now - p.firstAt < this.e.clock.ms(host.debounce)) continue;
       const quiet = this.e.clock.ms(this.e.global().defaults.person_quiet);
       if (now - live.lastOutputAt < IDLE_MS || (live.personInputAt && now - live.personInputAt < quiet)) continue;
+      // never type into a line the person has started but not sent
+      if (this.lineBuf.get(sid)) continue;
       live.write(`${p.events.join('\n')}\r`);
       this.pending.delete(sid);
     }

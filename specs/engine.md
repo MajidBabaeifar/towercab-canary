@@ -1,6 +1,6 @@
 # Engine
 
-Status: Draft
+Status: Live
 Prefix: ENG
 
 ## Purpose
@@ -106,7 +106,8 @@ An item keeps the flow it started with; global settings follow the latest valid 
 State lives in SQLite, and a restart picks up where it left off without repeating unsafe work.
 
 - Database `run/wf.db`. After a restart, agents resume their sessions, idempotent scripts rerun,
-  steps with `on_restart: block` or non-idempotent scripts block the item.
+  steps with `on_restart: block` or non-idempotent scripts block the item. Step runs and decisions
+  belong to one stage entry, so a back-edge that resets visits never reuses an old result.
 - Verified by: `engine: restart reruns idempotent scripts and blocks unsafe ones`
 
 ### ENG-14 · Sections
