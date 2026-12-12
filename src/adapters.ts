@@ -1,0 +1,125 @@
+// Adapters (AGT-2): how an agent CLI is launched. claude, shell, mock; codex and opencode refuse.
+
+import { randomUUID } from 'node:crypto';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { AdapterDef, AgentActor } from './config/types.ts';
+
+export const SRC_DIR = dirname(fileURLToPath(import.meta.url));
+export const WF_MAIN = join(SRC_DIR, 'cli', 'wf.ts');
+export const NODE_ARGS = ['--disable-warning=ExperimentalWarning'];
+
+/** Terminal text that means a Claude Code session waits for the person (trust and permission prompts). */
+export const CLAUDE_PROMPT_PATTERNS = ['Do you trust the files in this folder', 'Is this a project you created or one you trust', 'Do you want to proceed', 'Do you want to make this edit'];
+
+export function promptPatterns(adapter: string, configured: string[] | undefined): string[] {
+  if (configured?.length) return configured;
+  return adapter === 'claude' ? CLAUDE_PROMPT_PATTERNS : [];
+}
+
+/** Remote tools agents may never run (SAF-3). */
+export const REMOTE_COMMANDS = ['glab', 'gh', 'curl', 'wget', 'ssh', 'scp', 'rsync', 'nc', 'ncat', 'telnet', 'ftp', 'sftp'];
+
+export interface LaunchInput {
+  actor: AgentActor;
+  adapter: string;
+  adapterDef?: AdapterDef;
+  level: string;
+  /** read_only override for helpers and `edits: never` coordinators */
+  permissions?: AgentActor['permissions'];
+  prompt: string;
+  /** agent session id to resume, if any */
+  resume?: string | null;
+  home: string;
+  env: Record<string, string>;
+  disallowed: string[];
+  mockFile?: string;
+  role: string;
+}
+
+export interface Launch {
+  argv: string[];
+  env: Record<string, string>;
+  agentSession: string | null;
+}
+
+function cmdArgv(c: string[] | string | undefined, fallback: string[]): string[] {
+  if (!c) return fallback;
+  return Array.isArray(c) ? c : ['/bin/sh', '-c', c];
+}
+
+export function effectiveActor(a: AgentActor, level: string): AgentActor {
+  const pl = a.per_level[level];
+  if (!pl) return a;
+  return { ...a, model: pl.model ?? a.model, permissions: pl.permissions ?? a.permissions, args: pl.args ?? a.args };
+}
+
+const PERMISSION_MODE = { read_only: 'default', edit: 'acceptEdits', auto: 'bypassPermissions' } as const;
+const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
+
+export function buildLaunch(i: LaunchInput): Launch {
+  const actor = effectiveActor(i.actor, i.level);
+  const perms = i.permissions ?? actor.permissions;
+  const env = { ...i.env, ...(i.adapterDef?.env ?? {}), ...actor.env };
+  switch (i.adapter) {
+    case 'codex':
+    case 'opencode':
+      throw new Error(`the ${i.adapter} adapter is declared but not built yet; use claude, shell or mock`);
+    case 'mock': {
+      const argv = [process.execPath, ...NODE_ARGS, join(SRC_DIR, 'mock-agent.ts')];
+      if (i.mockFile) argv.push(resolve(i.home, i.mockFile));
+      return { argv, env: { ...env, WF_MOCK_ROLE: i.role }, agentSession: i.resume ?? randomUUID() };
+    }
+    case 'claude': {
+      const base = cmdArgv(actor.command ?? i.adapterDef?.command, ['claude']);
+      const agentSession = i.resume ?? randomUUID();
+      const mcp = {
+        mcpServers: { wf: { command: process.execPath, args: [...NODE_ARGS, WF_MAIN, 'mcp'], env: pick(env, ['WF_URL', 'WF_TOKEN', 'WF_SESSION', 'WF_HOME']) } },
+      };
+      const deny = [...REMOTE_COMMANDS, ...i.disallowed].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`]);
+      deny.push('Bash(git push:*)', 'Bash(git fetch:*)', 'Bash(git clone:*)', 'Bash(git pull:*)', 'WebFetch');
+      // read_only: Claude's normal mode, but no file edits (plan mode would ask before every wf tool)
+      if (perms === 'read_only') deny.push(...EDIT_TOOLS);
+      const settings = {
+        // wf's own tools are always allowed: they enforce the owner's-word rule themselves (AGT-8)
+        permissions: { allow: ['mcp__wf'], deny },
+        hooks: {
+          PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `${shq(process.execPath)} ${NODE_ARGS.join(' ')} ${shq(WF_MAIN)} hook pretool` }] }],
+        },
+      };
+      const argv = [
+        ...base,
+        ...(i.adapterDef?.extra_args ?? []),
+        ...(actor.model ? ['--model', actor.model] : []),
+        '--permission-mode',
+        PERMISSION_MODE[perms],
+        '--mcp-config',
+        JSON.stringify(mcp),
+        '--strict-mcp-config',
+        '--settings',
+        JSON.stringify(settings),
+        ...(i.resume ? ['--resume', i.resume] : ['--session-id', agentSession]),
+        ...actor.args,
+      ];
+      if (!i.resume && i.prompt) argv.push(i.prompt);
+      return { argv, env, agentSession };
+    }
+    default: {
+      // shell (or a custom adapter id): an argv template; {prompt} and {model} are filled in.
+      const tmpl = cmdArgv(actor.command ?? i.adapterDef?.command, []);
+      if (!tmpl.length) throw new Error(`adapter '${i.adapter}' needs a command`);
+      const argv = [...tmpl, ...(i.adapterDef?.extra_args ?? []), ...actor.args].map((a) =>
+        a.replaceAll('{prompt}', i.prompt).replaceAll('{model}', actor.model ?? ''),
+      );
+      return { argv, env, agentSession: null };
+    }
+  }
+}
+
+function pick(env: Record<string, string>, keys: string[]): Record<string, string> {
+  return Object.fromEntries(keys.filter((k) => env[k] !== undefined).map((k) => [k, env[k]]));
+}
+
+export function shq(s: string): string {
+  return /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
+}

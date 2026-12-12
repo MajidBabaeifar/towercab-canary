@@ -1,64 +1,57 @@
-# Towercab
+# wf
 
-Your software factory: a delegator agent walks each intent to production.
+wf is a local workflow manager for AI-assisted software delivery. A YAML file defines the stages a
+work item goes through; wf runs the agents, scripts and person decisions for each item and shows
+everything in a browser UI.
 
-Merge an intent into your intents repo and it gets a **delegator**: one agent that takes it through
-spec → plan → build & merge request → deploy → watch → done (or rollback). The delegator does no work
-itself. At each of spec, plan and build it starts a **builder** and a **verifier**, which go up to three
-rounds between themselves before you see anything. Then one pull request goes up with one verifier report.
+It runs locally for one person: the server binds to 127.0.0.1 and needs a per-launch token. Agents
+cannot push, fetch or call remote tools. MIT licence. Needs Node ≥ 24.
 
-## Gates and autonomy
+This repository used to hold Towercab. It now starts from the wf spec as the base; Towercab's
+features come back one at a time, each as new spec rows in [`specs/`](specs/README.md).
 
-| Gate | What passes |
-| --- | --- |
-| 0 | You merge the intent into the intents repo (always you) |
-| 1 | The spec PR is merged |
-| 2 | The plan PR is merged |
-| 3 | The code PR is merged and deploys |
+## Try it
 
-An intent at `a1`, `a2` or `a3` stops for you at that gate (and at every gate after it). `a4` never
-stops, unless the verifier still objects after three rounds. Deploy, watch and rollback always run by
-themselves.
-
-## The page
-
-The sidebar is a tree: repo, then status, then each delegator with its builders and verifiers.
-
-- 👉 waits for you
-- 🤖 agents are working
-- 💤 waits on something else
-- ✅ done
-
-Above each chat you see the stage, the repo, the 2–3 word title, the next step and the pull requests.
-A delegator's chat is split into chapters by stage and links every builder and verifier round and every pull
-request. You talk only to delegators; builder and verifier chats show their whole session, read-only.
-
-## An existing intents repo
-
-Intents written for the earlier Towercab (`intents/<id>-<slug>/intent.md` with `u`, `i`, `a`, `stage`…) are read
-as they are. One that was already under way shows where it stands, with its pull requests, and waits until you say
-**start**. Set `"hold": true` to make every intent wait for that.
-
-## Run it
-
-```bash
-npm ci && npm run build
-cp towercab.example.json towercab.config.json   # then edit it
-npm start                                            # http://127.0.0.1:4317
+```sh
+npm install
+npm run build                                   # bundles the UI into ui/dist
+node examples/delivery/tools/make-demo-repo.mjs # throwaway git repo for the demo
+node src/cli/wf.ts --home examples/delivery serve --adapter-override '*=mock'
 ```
 
-To try it without spending, use the demo world and the fake agents:
+- `serve` prints `http://127.0.0.1:<port>/?token=<t>`; open it in the browser. The default port is 7420.
+- `--adapter-override '*=mock'` runs every agent as a mock, so nothing calls a real model.
+  `--time-scale 100` makes every workflow duration 100 times shorter for a quick demo.
+- In another shell, `node src/cli/wf.ts --home examples/delivery load tracker` loads the 23 demo
+  tickets (4 are refused, each with its reason).
+- `wf validate` checks a workflow file without starting a server.
 
-```bash
-scripts/demo.sh && npm run start:fake -- --config .data/demo/config.json
-```
+## How it works
 
-The intent format and the config are described in [specs/delivery.md](specs/delivery.md).
-Agents run through the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk). The chat is
-built on [assistant-ui](https://www.assistant-ui.com).
+| Term | Meaning |
+|---|---|
+| Work item | One unit of work (`WI-<n>`). Statuses: active, blocked, done, dropped, cancelled. |
+| Workflow (route) | An ordered line of stages; each item picks one when it is created. |
+| Stage | Runs its steps in order, then its gate, then follows an edge based on the outcome. |
+| Step | An agent, a script, a person, parallel actors, or a polling wait. |
+| Gate | Conditions after the steps: check, verdict, any, approval. |
+| Coordinator | One supervising agent per item; one global agent across all items. |
+
+Every item sits in one section of the sidebar, which says who has to act: 🫵 Your move,
+🤖 Agent working, 💤 Waiting or ✅ Done. The full behaviour is in [`specs/`](specs/README.md).
+
+## Layout
+
+- `src/config/`: reading and validating `workflow.yaml` (errors carry `file:line:col`).
+- `src/engine/`: the engine (stages, steps, gates, edges), operator actions and sections, sources,
+  the coordinator/global agent hub and its MCP tools.
+- `src/server/`: the local HTTP + WebSocket API. `src/cli/`: the `wf` command. `ui/`: the Preact page.
+- `examples/delivery/`: spec, plan and build with verifier loops and person gates G1–G3.
 
 ## Checks
 
-```bash
-npm run check   # tsc + vitest
+```sh
+npm run typecheck
+npm test          # unit and integration tests
+npm run test:e2e  # all delivery fixtures driven to their end with mock agents
 ```

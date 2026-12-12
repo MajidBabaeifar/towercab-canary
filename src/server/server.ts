@@ -1,0 +1,350 @@
+// Local HTTP + WebSocket API (SAF-1, UI-*, CLI-*). Binds 127.0.0.1, per-launch token, Host/Origin check.
+
+import { randomBytes } from 'node:crypto';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer, type WebSocket } from 'ws';
+import { formatDiagnostic } from '../config/load.ts';
+import type { Engine } from '../engine/engine.ts';
+import { stageTitle } from '../engine/explain.ts';
+import { Hub, parseItemId, TOOL_DOCS, TOOLS_BY_ROLE } from '../engine/hub.ts';
+import { OpError, runOp, SECTION_TITLES, sectionOf, type OpAction, type Section } from '../engine/ops.ts';
+import { loadSource, parseLine } from '../engine/sources.ts';
+import { FINAL, type Item } from '../store.ts';
+
+const UI_DIST = resolve(fileURLToPath(import.meta.url), '../../../ui/dist');
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' };
+
+export interface ServeOpts {
+  port?: number;
+  token?: string;
+}
+
+export class WfServer {
+  e: Engine;
+  hub: Hub;
+  http: Server;
+  wss: WebSocketServer;
+  token: string;
+  port = 0;
+  private clients = new Set<WebSocket>();
+  private changeTimer?: NodeJS.Timeout;
+
+  constructor(e: Engine, hub: Hub, o: ServeOpts = {}) {
+    this.e = e;
+    this.hub = hub;
+    this.token = o.token ?? randomBytes(18).toString('base64url');
+    this.http = createServer((req, res) => void this.handle(req, res));
+    this.wss = new WebSocketServer({ noServer: true });
+    this.http.on('upgrade', (req, sock, head) => {
+      const why = this.reject(req);
+      if (why) {
+        sock.write(`HTTP/1.1 ${why.status} ${why.msg}\r\n\r\n`);
+        sock.destroy();
+        return;
+      }
+      this.wss.handleUpgrade(req, sock, head, (ws) => this.onSocket(ws));
+    });
+    e.on('changed', () => this.notify());
+    e.sessions.on('data', (id: string, data: string) => {
+      for (const c of this.clients) if ((c as WsState).attached === id) send(c, { t: 'data', session: id, data });
+    });
+    e.sessions.on('exit', (id: string) => {
+      for (const c of this.clients) if ((c as WsState).attached === id) send(c, { t: 'exit', session: id });
+      this.notify();
+    });
+  }
+
+  async listen(port: number): Promise<number> {
+    await new Promise<void>((res, rej) => {
+      this.http.once('error', rej);
+      this.http.listen(port, '127.0.0.1', () => res());
+    });
+    this.port = (this.http.address() as AddressInfo).port;
+    this.e.url = () => `http://127.0.0.1:${this.port}`;
+    this.e.token = this.token;
+    this.e.writeToken(this.token);
+    writeFileSync(join(this.e.runDir, 'server.json'), JSON.stringify({ port: this.port, pid: process.pid }), { mode: 0o600 });
+    return this.port;
+  }
+
+  async close() {
+    for (const c of this.clients) c.close();
+    this.wss.close();
+    await new Promise<void>((r) => this.http.close(() => r()));
+    this.http.closeAllConnections?.();
+    rmSync(join(this.e.runDir, 'server.json'), { force: true });
+  }
+
+  get url() {
+    return `http://127.0.0.1:${this.port}/?token=${this.token}`;
+  }
+
+  private notify() {
+    if (this.changeTimer) return;
+    this.changeTimer = setTimeout(() => {
+      this.changeTimer = undefined;
+      for (const c of this.clients) send(c, { t: 'changed' });
+    }, 150);
+  }
+
+  // ------------------------------------------------------------ security (SAF-1)
+
+  private reject(req: IncomingMessage): { status: number; msg: string } | null {
+    const okHosts = [`127.0.0.1:${this.port}`, `localhost:${this.port}`];
+    if (!okHosts.includes(String(req.headers.host ?? ''))) return { status: 403, msg: 'Forbidden host' };
+    const origin = req.headers.origin;
+    if (origin && !okHosts.map((h) => `http://${h}`).includes(origin)) return { status: 403, msg: 'Forbidden origin' };
+    const url = new URL(req.url ?? '/', 'http://x');
+    const auth = String(req.headers.authorization ?? '');
+    const cookie = /(?:^|;\s*)wf_token=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1];
+    const given = auth.startsWith('Bearer ') ? auth.slice(7) : (url.searchParams.get('token') ?? cookie);
+    if (given !== this.token) return { status: 401, msg: 'Unauthorized' };
+    return null;
+  }
+
+  // ------------------------------------------------------------ HTTP
+
+  private async handle(req: IncomingMessage, res: ServerResponse) {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const why = this.reject(req);
+    if (why) {
+      res.writeHead(why.status, { 'content-type': 'text/plain' }).end(`${why.msg}\n`);
+      return;
+    }
+    try {
+      if (!url.pathname.startsWith('/api/')) return this.static(url, res);
+      const body = req.method === 'POST' ? await readJson(req) : {};
+      const out = await this.route(req.method ?? 'GET', url, body, req);
+      json(res, 200, out);
+    } catch (err) {
+      const status = err instanceof OpError ? err.status : 400;
+      json(res, status, { error: (err as Error).message });
+    }
+  }
+
+  private static(url: URL, res: ServerResponse) {
+    const token = url.searchParams.get('token');
+    const headers: Record<string, string> = {};
+    if (token) headers['set-cookie'] = `wf_token=${token}; HttpOnly; SameSite=Strict; Path=/`;
+    let p = normalize(url.pathname).replace(/^\/+/, '');
+    if (!p || !existsSync(join(UI_DIST, p)) || statSync(join(UI_DIST, p)).isDirectory()) p = 'index.html';
+    const file = join(UI_DIST, p);
+    if (!file.startsWith(UI_DIST) || !existsSync(file)) {
+      res.writeHead(200, { 'content-type': 'text/plain', ...headers }).end('wf: the UI is not built. Run npm run build.\n');
+      return;
+    }
+    // hashed assets may be cached forever; the page itself never, so a rebuilt UI loads at once
+    const cache = p === 'index.html' ? 'no-cache' : 'public, max-age=31536000, immutable';
+    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', 'cache-control': cache, ...headers }).end(readFileSync(file));
+  }
+
+  private async route(method: string, url: URL, body: Record<string, unknown>, req: IncomingMessage): Promise<unknown> {
+    const parts = url.pathname.split('/').filter(Boolean).slice(1);
+    const e = this.e;
+    const q = url.searchParams;
+    const [a, b, c] = parts;
+    if (method === 'GET' && a === 'status') return this.status();
+    if (method === 'GET' && a === 'state') return this.state();
+    if (method === 'POST' && a === 'reload') return e.reload();
+    if (method === 'POST' && a === 'load') return loadSource(e, String(body.source), { repo: body.repo as string | undefined });
+    if (a === 'agent') {
+      const sid = String(req.headers['x-wf-session'] ?? '');
+      if (method === 'GET' && b === 'tools') {
+        const row = e.store.session(sid);
+        const role = row?.role ?? 'step';
+        return (TOOLS_BY_ROLE[role] ?? []).map((n) => ({ name: n, ...TOOL_DOCS[n] }));
+      }
+      return this.hub.tool(sid, String(b), body);
+    }
+    if (a === 'items') {
+      if (!b && method === 'GET') return this.items(q.get('section'), q.get('stage'), q.get('status'));
+      if (!b && method === 'POST') {
+        const input = body.line ? { ...parseLine(String(body.line), e.global().autonomy.levels), ...strip(body, ['line']) } : body;
+        const it = e.create(input as never);
+        return this.hub.describe(it);
+      }
+      const id = parseItemId(String(b));
+      const item = e.mustItem(id);
+      if (!c && method === 'GET') return this.hub.describe(item);
+      if (c === 'op' && method === 'POST') {
+        const it = await runOp(e, id, { action: body.action as OpAction, args: (body.args as string[]) ?? [], opts: (body.opts as Record<string, string>) ?? {}, reason: String(body.reason ?? ''), rev: body.rev as number | undefined, by: 'owner' });
+        return this.hub.describe(it);
+      }
+      if (c === 'decide' && method === 'POST') return this.decide(item, body);
+      if (c === 'log' && method === 'GET') return e.store.events(id, Number(q.get('after') ?? 0));
+      if (c === 'diff' && method === 'GET') return { diff: e.diffOf(item, q.get('attempt') === '1', q.get('stat') === '1') };
+      if (c === 'purge' && method === 'POST') {
+        e.purge(id);
+        return { ok: true };
+      }
+    }
+    if (a === 'sessions' && b) {
+      const row = e.store.session(b);
+      if (!row) throw new OpError(404, `no session ${b}`);
+      if (c === 'replay' && method === 'GET') return { data: e.sessions.replay(row.log) };
+      if (c === 'send' && method === 'POST') {
+        const text = String(body.text ?? '') + (body.submit === false ? '' : '\r');
+        if (!this.hub.personInput(b, text)) {
+          await this.hub.wake(b);
+          await new Promise((r) => setTimeout(r, 300));
+          if (!this.hub.personInput(b, text)) throw new OpError(409, `session ${b} is not running`);
+        }
+        return { ok: true };
+      }
+    }
+    throw new OpError(404, `no route ${method} ${url.pathname}`);
+  }
+
+  private decide(item: Item, body: Record<string, unknown>) {
+    const open = this.e.store.openDecisions(item.id).filter((d) => d.kind !== 'wait' || d.choices.length);
+    const choice = String(body.choice ?? '');
+    let d = body.decision !== undefined ? open.find((x) => x.id === Number(body.decision)) : undefined;
+    d ??= open.find((x) => (body.kind ? x.kind === body.kind : x.choices.includes(choice) && x.kind !== 'wait')) ?? open.find((x) => x.choices.includes(choice));
+    if (!d) throw new OpError(409, `WI-${item.id} has no open decision taking '${choice}'`);
+    if (body.rev !== undefined && Number(body.rev) !== item.rev) throw new OpError(409, `WI-${item.id} changed; look again`);
+    return this.e.decide(d.id, choice, (body.comment as string) ?? null);
+  }
+
+  status() {
+    const e = this.e;
+    return {
+      ok: true,
+      pid: process.pid,
+      port: this.port,
+      home: e.home,
+      mode: e.mode,
+      workflow: e.latest ? { name: e.latest.wf.name, version: e.latest.id } : null,
+      invalid: e.invalid?.map(formatDiagnostic) ?? null,
+      items: e.store.items().length,
+      running_sessions: e.admission.running,
+      queued: e.admission.queue.length,
+    };
+  }
+
+  row(item: Item) {
+    const s = sectionOf(this.e, item, this.hub.coordinatorDown(item));
+    const wf = this.e.flow(item.version_id);
+    const stage = wf.stages[item.stage];
+    return {
+      id: item.id,
+      key: `WI-${item.id}`,
+      ext_key: item.key,
+      title: item.title,
+      stage_title: FINAL.includes(item.status) ? null : stageTitle(wf, item.stage),
+      visit: this.e.store.visits(item.id, item.stage),
+      max_visits: stage?.max_visits ?? 'unbounded',
+      entered_at: this.e.store.trail(item.id).at(-1)?.ts ?? item.created_at,
+      updated_at: item.updated_at,
+      name: item.name,
+      status: item.status,
+      stage: item.stage,
+      autonomy: item.autonomy,
+      section: s.section,
+      reason: s.reason,
+      progress: this.e.progress(item),
+      rev: item.rev,
+    };
+  }
+
+  items(section?: string | null, stage?: string | null, status?: string | null) {
+    return this.e.store
+      .items()
+      .map((i) => this.row(i))
+      .filter((r) => (!section || r.section === section) && (!stage || r.stage === stage) && (!status || r.status === status));
+  }
+
+  state() {
+    const e = this.e;
+    const rows = this.items();
+    const sections = (Object.keys(SECTION_TITLES) as Section[]).map((k) => ({ id: k, title: SECTION_TITLES[k], items: rows.filter((r) => r.section === k) }));
+    const g = e.store.session('global');
+    // oldest first in Your move; newest first in Done
+    for (const sec of sections) sec.items.sort((a, b) => (sec.id === 'done' ? b.updated_at - a.updated_at : a.entered_at - b.entered_at));
+    return {
+      workflow: e.latest ? { name: e.latest.wf.name, version: e.latest.id, levels: e.latest.wf.autonomy.levels } : null,
+      invalid: e.invalid?.map(formatDiagnostic) ?? null,
+      global: g ? this.hub.sessionView(g) : null,
+      counts: { working: rows.filter((r) => r.section === 'agent_working').length },
+      sections,
+      your_move: sections[0].items.length,
+    };
+  }
+
+  detail(id: number) {
+    const item = this.e.mustItem(id);
+    return {
+      ...this.hub.describe(item),
+      final: FINAL.includes(item.status),
+    };
+  }
+
+  // ------------------------------------------------------------ WebSocket
+
+  private onSocket(ws: WebSocket) {
+    this.clients.add(ws);
+    const st = ws as WsState;
+    const detach = () => {
+      if (st.attached) {
+        const n = (this.hub.viewers.get(st.attached) ?? 1) - 1;
+        if (n <= 0) this.hub.viewers.delete(st.attached);
+        else this.hub.viewers.set(st.attached, n);
+      }
+      st.attached = undefined;
+    };
+    ws.on('close', () => {
+      detach();
+      this.clients.delete(ws);
+    });
+    ws.on('message', (raw) => {
+      let m: { t: string; session?: string; data?: string; cols?: number; rows?: number; ro?: boolean };
+      try {
+        m = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+      if (m.t === 'attach' && m.session) {
+        detach();
+        const row = this.e.store.session(m.session);
+        if (!row) return send(ws, { t: 'error', error: `no session ${m.session}` });
+        st.attached = m.session;
+        st.ro = !!m.ro || !row.interactive;
+        this.hub.viewers.set(m.session, (this.hub.viewers.get(m.session) ?? 0) + 1);
+        send(ws, { t: 'replay', session: m.session, data: this.e.sessions.replay(row.log), ro: st.ro, live: !!this.e.sessions.get(m.session), view: this.hub.sessionView(row) });
+        if (!this.e.sessions.get(m.session) && (row.role === 'coordinator' || row.role === 'global')) void this.hub.wake(m.session);
+      } else if (m.t === 'detach') detach();
+      else if (m.t === 'input' && st.attached && !st.ro && typeof m.data === 'string') this.hub.personInput(st.attached, m.data);
+      else if (m.t === 'resize' && st.attached && m.cols && m.rows) this.e.sessions.get(st.attached)?.resize(m.cols, m.rows);
+    });
+    send(ws, { t: 'changed' });
+  }
+}
+
+type WsState = WebSocket & { attached?: string; ro?: boolean };
+
+function send(ws: WebSocket, m: unknown) {
+  if (ws.readyState === 1) ws.send(JSON.stringify(m));
+}
+
+function json(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+}
+
+function strip(o: Record<string, unknown>, keys: string[]) {
+  return Object.fromEntries(Object.entries(o).filter(([k]) => !keys.includes(k)));
+}
+
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const s = Buffer.concat(chunks).toString('utf8');
+  if (!s.trim()) return {};
+  try {
+    return JSON.parse(s) as Record<string, unknown>;
+  } catch {
+    throw new OpError(400, 'body is not JSON');
+  }
+}

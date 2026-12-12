@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { OpError, runOp, sectionOf } from '../src/engine/ops.ts';
+import { boot, stagesOf, tmpHome, until, wf } from './helpers.ts';
+
+const BASE = wf(`actors:
+  agent: { adapter: mock }
+  s: { run: "true" }
+  hold: { run: "sleep 30" }
+stages:
+  - { id: a, steps: [{ id: x, actor: hold }] }
+  - { id: b, steps: [{ id: x, actor: s }], gate: [{ approval: { id: G, choices: [approve, rework] } }], on: { rework: a } }
+  - { id: c, steps: [{ id: x, actor: s }] }
+`);
+
+test('ops: stale revision is 409', async () => {
+  const b = await boot(tmpHome(BASE));
+  try {
+    const it = b.e.create({ title: 'rev' });
+    const seen = b.e.mustItem(it.id).rev;
+    await runOp(b.e, it.id, { action: 'name', args: ['new name'], reason: 'r', rev: seen });
+    await assert.rejects(runOp(b.e, it.id, { action: 'note', args: ['again'], reason: 'r', rev: seen }), (e: OpError) => e.status === 409);
+    await assert.rejects(runOp(b.e, it.id, { action: 'note', args: [], reason: '' }), /needs a reason/);
+  } finally {
+    await b.close();
+  }
+});
+
+test('ops: final item accepts only note and name', async () => {
+  const b = await boot(tmpHome(BASE));
+  try {
+    const it = b.e.create({ title: 'final' });
+    await runOp(b.e, it.id, { action: 'cancel', reason: 'stop' });
+    await runOp(b.e, it.id, { action: 'name', args: ['renamed'], reason: 'tidy' });
+    assert.equal(b.e.mustItem(it.id).name, 'renamed');
+    await assert.rejects(runOp(b.e, it.id, { action: 'resume', reason: 'x' }), (e: OpError) => e.status === 409 && /only note and name/.test(e.message));
+  } finally {
+    await b.close();
+  }
+});
+
+test('ops: goto and force', async () => {
+  const b = await boot(tmpHome(BASE));
+  try {
+    const it = b.e.create({ title: 'goto' });
+    await until(() => b.e.sessions.live.size > 0 && b.store.activeStepRuns(it.id).length);
+    await runOp(b.e, it.id, { action: 'goto', args: ['b'], reason: 'skip ahead' });
+    await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'approval'));
+    assert.equal(b.store.stepRuns(it.id)[0].status, 'cancelled');
+    // force settles the open approval with a choice
+    await runOp(b.e, it.id, { action: 'force', args: ['approve'], reason: 'owner said ok' });
+    await until(() => b.e.mustItem(it.id).status === 'done');
+    assert.deepEqual(stagesOf(b.e, it.id), ['a', 'b', 'c', 'done']);
+    // force on a blocked item takes the outcome as the stage outcome
+    const two = b.e.create({ title: 'blocked' });
+    b.e.block(two.id, 'test');
+    await runOp(b.e, two.id, { action: 'force', args: ['pass'], reason: 'move on' });
+    await until(() => b.e.mustItem(two.id).stage === 'b');
+  } finally {
+    await b.close();
+  }
+});
+
+test('ops: standing order decides the next approval', async () => {
+  const b = await boot(tmpHome(BASE));
+  try {
+    const it = b.e.create({ title: 'order' });
+    await runOp(b.e, it.id, { action: 'standing_order', args: ['b', 'approve'], opts: { if: 'always' }, reason: 'pre-approved' });
+    await runOp(b.e, it.id, { action: 'goto', args: ['b'], reason: 'go' });
+    await until(() => b.e.mustItem(it.id).status === 'done');
+    const ap = b.store.findDecision(it.id, 'approval', b.store.trail(it.id)[1] ? (b.store.stepRuns(it.id).find((r) => r.stage === 'b')?.entry ?? 0) : 0, 'G');
+    assert.equal(ap?.choice, 'approve');
+    assert.equal(ap?.comment, 'standing order');
+    assert.deepEqual(b.e.mustItem(it.id).standing_orders, {});
+    await assert.rejects(runOp(b.e, b.e.create({ title: 'x' }).id, { action: 'standing_order', args: ['a', 'approve'], reason: 'r' }), /has no approval/);
+  } finally {
+    await b.close();
+  }
+});
+
+test('sections: one section per item with a reason', async () => {
+  const b = await boot(
+    tmpHome(
+      wf(`actors:
+  agent: { adapter: mock }
+  hold: { run: "sleep 30" }
+workflows:
+  - { id: ap, when: "'ap' in item.labels", stages: [g] }
+  - { id: wt, when: "'wt' in item.labels", stages: [w] }
+  - { id: run, stages: [r] }
+stages:
+  - { id: g, gate: [{ approval: { id: G1 } }] }
+  - { id: w, steps: [{ id: poll, wait: { until: "echo no", every: PT1H, outcomes: [yes], on: person } }] }
+  - { id: r, steps: [{ id: x, actor: hold }] }
+`),
+    ),
+  );
+  try {
+    const ap = b.e.create({ title: 'ap', labels: ['ap'] });
+    const wt = b.e.create({ title: 'wt', labels: ['wt'] });
+    const run = b.e.create({ title: 'run' });
+    const bl = b.e.create({ title: 'bl' });
+    await until(() => b.store.openDecisions(ap.id).length && b.store.openDecisions(wt.id).length && b.store.activeStepRuns(run.id).length);
+    b.e.block(bl.id, 'stuck');
+    const sec = (id: number) => sectionOf(b.e, b.e.mustItem(id));
+    assert.deepEqual(sec(ap.id), { section: 'your_move', reason: 'waits for your approval (G1)' });
+    assert.deepEqual(sec(wt.id), { section: 'waiting', reason: 'waits for poll' });
+    assert.deepEqual(sec(run.id), { section: 'agent_working', reason: 'x running' });
+    assert.deepEqual(sec(bl.id), { section: 'your_move', reason: 'blocked: stuck' });
+    await runOp(b.e, run.id, { action: 'cancel', reason: 'done with it' });
+    assert.deepEqual(sec(run.id), { section: 'done', reason: 'cancelled' });
+  } finally {
+    await b.close();
+  }
+});

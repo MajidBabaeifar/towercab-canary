@@ -1,0 +1,145 @@
+# Engine
+
+Status: Live
+Prefix: ENG
+
+## Purpose
+
+The engine moves each work item through its route, runs its steps and gates, and keeps state so a
+restart loses nothing.
+
+## Requirements
+
+### ENG-1 · Creating an item
+
+A new item pins the workflow, picks its route, gets a workspace and enters its first stage.
+
+- An item is `WI-<n>`; statuses active, blocked, done, dropped, cancelled. It pins the latest valid
+  workflow version, picks its route (WF-8), creates its workspace, starts its coordinator and
+  enters the first stage. A second open item for the same source ref is refused.
+- Verified by: `engine: create enters the first stage`, `engine: second open item for a source ref is refused`
+
+### ENG-2 · Running a stage
+
+A stage runs its steps in order, then its gate; a passing gate gives `pass`.
+
+- Steps whose `when` is false are skipped. The outcome follows `on` (WF-12).
+- Verified by: `engine: steps run in order then the gate`, `engine: when false skips the step`
+
+### ENG-3 · Failures and retries
+
+A failing step is retried, then the stage ends in `error` unless failure is allowed.
+
+- `retry` extra attempts; then outcome `error`, unless `allow_failure`.
+- Verified by: `engine: failed step retries then errors`, `engine: allow_failure continues`
+
+### ENG-4 · Blocking
+
+An item the engine cannot move on is blocked, with a reason.
+
+- Causes: an unhandled outcome, an edge to `blocked`, an expression error, a reached visit cap.
+- Verified by: `engine: unhandled outcome blocks with a reason`
+
+### ENG-5 · Invalid agent outputs
+
+An agent whose outputs do not match the schema is told what is wrong and asked to fix them.
+
+- At most `output_nudges` (default 2) nudges, then the step fails. An agent that finishes while a
+  person typed in the last `person_quiet` is held (Your move) until the person releases it.
+- Verified by: `engine: invalid output nudges then fails`
+
+### ENG-6 · Trail and progress
+
+Every stage entry is logged, and the item shows a progress bar by phase.
+
+- Trail rows: stage, visit (attempt) number, reason. Progress bar: one segment per phase
+  (done/current/to-do) with marks at person gates; `progress: hide` leaves a stage out.
+- Verified by: `engine: trail logs attempt and reason`, `engine: progress bar groups by phase`
+
+### ENG-7 · Workspaces
+
+Each item works in its own git worktree, and wf never touches remotes.
+
+- `worktree` (default): `git worktree add -b wf/{id}-{slug} <run>/ws/<item> <base>` from the local
+  repo. `none`: a plain folder. wf never clones, fetches, commits or pushes.
+- Verified by: `workspace: worktree on the item branch`
+
+### ENG-8 · Diffs
+
+The diff of an item is shown per attempt or for the whole item.
+
+- Per attempt: since the commit at stage entry. Per item: since the base branch.
+- Verified by: `workspace: diff per item and per attempt`
+
+### ENG-9 · Admission
+
+At most `max_running_sessions` agent sessions run at once; the rest wait in order.
+
+- FIFO queue; waiting steps show as `queued`.
+- Verified by: `engine: admission queue is FIFO`
+
+### ENG-10 · Cancellation
+
+Cancelling stops sessions gently, then kills them.
+
+- Sessions get `cancel_grace` (default PT10S) after SIGTERM, then SIGKILL.
+- Verified by: `engine: cancel stops the item`
+
+### ENG-11 · Timers
+
+Timers survive a restart and can be sped up for tests.
+
+- Timers are stored with an absolute due time. `idle_timeout` only flags an agent as possibly
+  waiting; `timeout` fails the step. `serve --time-scale f` divides every duration by f.
+- Verified by: `engine: wait polls until an outcome`, `engine: wait timeout takes its outcome`
+
+### ENG-12 · Workflow versions
+
+An item keeps the flow it started with; global settings follow the latest valid file.
+
+- Global keys (sources, adapters, limits, coordinator, ...) come from the latest valid version.
+  Changes take effect with `wf reload`.
+- Verified by: `engine: item keeps its pinned flow after reload`
+
+### ENG-13 · State and restart
+
+State lives in SQLite, and a restart picks up where it left off without repeating unsafe work.
+
+- Database `run/wf.db`. After a restart, agents resume their sessions, idempotent scripts rerun,
+  steps with `on_restart: block` or non-idempotent scripts block the item. Step runs and decisions
+  belong to one stage entry, so a back-edge that resets visits never reuses an old result.
+- Verified by: `engine: restart reruns idempotent scripts and blocks unsafe ones`
+
+### ENG-14 · Sections
+
+Every item sits in exactly one section that says who has to act.
+
+- 🫵 Your move: blocked, approval or person step open, agent asks, agent waits for permission or
+  seems idle, held finished agent, coordinator down, proposal waiting, talk required.
+  🤖 Agent working: agent, gate check, system wait or coordinator working.
+  💤 Waiting: a person-side poll, or queued. ✅ Done: done, dropped or cancelled.
+  Each row has a short reason that does not repeat the stage: `waits for your approval (G1)`,
+  `Build asks: which VAT table?`, `verify hit its visit cap`, `make running`, `coordinator waits for
+  a permission`.
+- Verified by: `sections: one section per item with a reason`
+
+### ENG-15 · Operator actions
+
+A person or agent can steer an item with a small set of actions, each with a reason.
+
+- `resume`, `goto <stage> [--carry n=ref]`, `rerun <step>`, `start <step>`, `force <outcome>`,
+  `set_autonomy <level>`, `reroute <workflow> [--to stage]`, `cancel`, `stop <session>`, `note`,
+  `ask`, `ask_clear`, `name`, `escalate`, `standing_order <stage> <choice> [--if
+  verdict_pass|always]`, `standing_order_clear`.
+- Each needs a reason and an expected item revision; a stale revision is rejected (HTTP 409).
+  Final items accept only `note` and `name`.
+- Verified by: `ops: stale revision is 409`, `ops: final item accepts only note and name`,
+  `ops: goto and force`, `ops: standing order decides the next approval`
+
+## Out of scope
+
+- Several people; items move between workflow versions.
+
+## Decisions
+
+- SQLite through `node:sqlite` (no native module).

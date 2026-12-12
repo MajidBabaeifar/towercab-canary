@@ -1,9 +1,9 @@
-import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import preact from '@preact/preset-vite';
+import { defineConfig } from 'vite';
 
 export default defineConfig({
-  root: "ui",
-  plugins: [react()],
-  build: { outDir: "dist", emptyOutDir: true },
-  server: { port: 5317, proxy: { "/api": "http://127.0.0.1:4317" } },
+  root: 'ui',
+  plugins: [preact()],
+  build: { outDir: 'dist', emptyOutDir: true },
+  server: { proxy: { '/api': 'http://127.0.0.1:7420', '/ws': { target: 'ws://127.0.0.1:7420', ws: true } } },
 });
