@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildLaunch } from '../src/adapters.ts';
+import type { AgentActor } from '../src/config/types.ts';
+import { boot, tmpHome, until, wf } from './helpers.ts';
+
+const actor = (o: Partial<AgentActor> = {}): AgentActor => ({ id: 'a', kind: 'agent', adapter: 'claude', permissions: 'edit', args: [], per_level: {}, env: {}, ...o });
+const base = { level: 'a2', prompt: 'do it', home: '/h', env: { WF_URL: 'http://127.0.0.1:1', WF_TOKEN: 't', WF_SESSION: 's1' }, disallowed: ['kubectl'], role: 'step' };
+
+test('adapters: mock agent submits outputs', async () => {
+  const b = await boot(
+    tmpHome(
+      wf(`actors:
+  agent: { adapter: mock }
+stages:
+  - id: a
+    steps: [{ id: x, actor: agent, prompt: prompts/p.md, output: { report: schemas/report.json } }]
+`),
+    ),
+  );
+  try {
+    const it = b.e.create({ title: 'mock' });
+    await until(() => b.e.mustItem(it.id).status === 'done');
+    assert.deepEqual(b.store.stepRuns(it.id)[0].outputs, { report: { summary: 'mock' } });
+  } finally {
+    await b.close();
+  }
+});
+
+test('adapters: codex refuses to launch', () => {
+  assert.throws(() => buildLaunch({ ...base, actor: actor({ adapter: 'codex' }), adapter: 'codex' }), /declared but not built yet/);
+  assert.throws(() => buildLaunch({ ...base, actor: actor({ adapter: 'opencode' }), adapter: 'opencode' }), /declared but not built yet/);
+});
+
+test('adapters: claude argv carries permission mode and mcp config', () => {
+  const l = buildLaunch({ ...base, actor: actor({ model: 'opus', per_level: { a2: { permissions: 'auto' } } }), adapter: 'claude' });
+  const at = (f: string) => l.argv[l.argv.indexOf(f) + 1];
+  assert.equal(l.argv[0], 'claude');
+  assert.equal(at('--model'), 'opus');
+  assert.equal(at('--permission-mode'), 'bypassPermissions');
+  const mcp = JSON.parse(at('--mcp-config'));
+  assert.deepEqual(mcp.mcpServers.wf.args.slice(-1), ['mcp']);
+  assert.equal(mcp.mcpServers.wf.env.WF_SESSION, 's1');
+  const settings = JSON.parse(at('--settings'));
+  assert.ok(settings.permissions.deny.includes('Bash(gh:*)'));
+  assert.ok(settings.permissions.deny.includes('Bash(kubectl:*)'));
+  assert.ok(settings.permissions.deny.includes('Bash(git push:*)'));
+  assert.equal(at('--session-id'), l.agentSession);
+  assert.equal(l.argv.at(-1), 'do it');
+  // resume continues the agent's own session and does not repeat the prompt
+  const r = buildLaunch({ ...base, actor: actor(), adapter: 'claude', resume: 'abc', permissions: 'read_only' });
+  assert.equal(r.argv[r.argv.indexOf('--resume') + 1], 'abc');
+  assert.equal(r.argv[r.argv.indexOf('--permission-mode') + 1], 'plan');
+  assert.ok(!r.argv.includes('do it'));
+});

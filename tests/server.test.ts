@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { boot, tmpHome, until, wf } from './helpers.ts';
+
+const YAML = wf(`actors:
+  agent: { adapter: mock }
+stages:
+  - { id: a, gate: [{ approval: { id: G1 } }] }
+`);
+
+function raw(port: number, path: string, headers: Record<string, string>): Promise<number> {
+  return new Promise((res, rej) => {
+    const r = request({ host: '127.0.0.1', port, path, headers }, (resp) => {
+      resp.resume();
+      res(resp.statusCode ?? 0);
+    });
+    r.on('error', rej);
+    r.end();
+  });
+}
+
+test('server: wrong token is 401', async () => {
+  const b = await boot(tmpHome(YAML));
+  try {
+    const host = `127.0.0.1:${b.srv.port}`;
+    assert.equal(await raw(b.srv.port, '/api/status', { host }), 401);
+    assert.equal(await raw(b.srv.port, '/api/status?token=nope', { host }), 401);
+    assert.equal(await raw(b.srv.port, '/api/status', { host, authorization: `Bearer ${b.srv.token}` }), 200);
+    assert.equal(readFileSync(join(b.e.runDir, 'server.token'), 'utf8'), b.srv.token);
+  } finally {
+    await b.close();
+  }
+});
+
+test('server: foreign host or origin is 403', async () => {
+  const b = await boot(tmpHome(YAML));
+  try {
+    const auth = `Bearer ${b.srv.token}`;
+    assert.equal(await raw(b.srv.port, '/api/status', { host: 'evil.example', authorization: auth }), 403);
+    assert.equal(await raw(b.srv.port, '/api/status', { host: `127.0.0.1:${b.srv.port}`, origin: 'http://evil.example', authorization: auth }), 403);
+    assert.equal(await raw(b.srv.port, '/api/status', { host: `localhost:${b.srv.port}`, origin: `http://localhost:${b.srv.port}`, authorization: auth }), 200);
+    assert.equal(b.srv.http.address() && (b.srv.http.address() as { address: string }).address, '127.0.0.1');
+  } finally {
+    await b.close();
+  }
+});
+
+test('api: state lists sections and invalid banner', async () => {
+  const home = tmpHome(YAML);
+  const b = await boot(home);
+  try {
+    const it = b.e.create({ title: 'shown' });
+    await until(() => b.store.openDecisions(it.id).length);
+    let s = b.srv.state();
+    assert.deepEqual(
+      s.sections.map((x) => x.title),
+      ['🫵 Your move', '🤖 Agent working', '💤 Waiting', '✅ Done'],
+    );
+    assert.equal(s.sections[0].items[0].reason, 'approve G1');
+    assert.equal(s.your_move, 1);
+    assert.equal(s.invalid, null);
+    writeFileSync(join(home, 'workflow.yaml'), 'version: 2\nname: broken\n');
+    assert.equal(b.e.reload().ok, false);
+    s = b.srv.state();
+    assert.ok(s.invalid?.some((l) => l.includes('E102')));
+    // the last valid version keeps running
+    assert.equal(s.workflow?.name, 't');
+  } finally {
+    await b.close();
+  }
+});
+
+test('mcp: tools listed by role', async () => {
+  const b = await boot(tmpHome(YAML));
+  try {
+    const it = b.e.create({ title: 'mcp' });
+    const coord = b.hub.coordId(it.id);
+    await until(() => b.store.session(coord));
+    const list = async (session: string) => {
+      const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/cli/wf.ts', 'mcp'], {
+        env: { ...process.env, WF_URL: `http://127.0.0.1:${b.srv.port}`, WF_TOKEN: b.srv.token, WF_SESSION: session },
+      });
+      let out = '';
+      p.stdout.on('data', (d) => {
+        out += d;
+      });
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`);
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'wf_item', arguments: {} } })}\n`);
+      await until(() => out.split('\n').filter(Boolean).length >= 3, 8000, 'mcp replies');
+      p.kill();
+      return out
+        .trim()
+        .split('\n')
+        .map((l) => JSON.parse(l));
+    };
+    const [init, tools, call] = await list(coord);
+    assert.equal(init.result.serverInfo.name, 'wf');
+    const names = tools.result.tools.map((t: { name: string }) => t.name);
+    assert.ok(names.includes('wf_op') && names.includes('wf_spawn') && !names.includes('wf_create'));
+    assert.match(call.result.content[0].text, /"id": "WI-1"/);
+    const [, gtools] = await list('global');
+    const gnames = gtools.result.tools.map((t: { name: string }) => t.name);
+    assert.ok(gnames.includes('wf_create') && gnames.includes('wf_load') && !gnames.includes('wf_submit'));
+  } finally {
+    await b.close();
+  }
+});
+
+test('sessions: output is captured and replayable', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\n  s: { run: "echo hello-from-script" }\nstages: [{ id: a, steps: [{ id: x, actor: s }] }]\n`)));
+  try {
+    const it = b.e.create({ title: 'replay' });
+    await until(() => b.e.mustItem(it.id).status === 'done');
+    const row = b.store.sessions(it.id).find((s) => s.role === 'script');
+    assert.ok(row);
+    assert.match(b.e.sessions.replay(row.log), /hello-from-script/);
+    assert.equal(row.exit_code, 0);
+  } finally {
+    await b.close();
+  }
+});
