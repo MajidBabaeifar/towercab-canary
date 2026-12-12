@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { formatDiagnostic } from '../config/load.ts';
 import type { Engine } from '../engine/engine.ts';
+import { stageTitle } from '../engine/explain.ts';
 import { Hub, parseItemId, TOOL_DOCS, TOOLS_BY_ROLE } from '../engine/hub.ts';
 import { OpError, runOp, SECTION_TITLES, sectionOf, type OpAction, type Section } from '../engine/ops.ts';
 import { loadSource, parseLine } from '../engine/sources.ts';
@@ -136,7 +137,9 @@ export class WfServer {
       res.writeHead(200, { 'content-type': 'text/plain', ...headers }).end('wf: the UI is not built. Run npm run build.\n');
       return;
     }
-    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', ...headers }).end(readFileSync(file));
+    // hashed assets may be cached forever; the page itself never, so a rebuilt UI loads at once
+    const cache = p === 'index.html' ? 'no-cache' : 'public, max-age=31536000, immutable';
+    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream', 'cache-control': cache, ...headers }).end(readFileSync(file));
   }
 
   private async route(method: string, url: URL, body: Record<string, unknown>, req: IncomingMessage): Promise<unknown> {
@@ -224,9 +227,18 @@ export class WfServer {
 
   row(item: Item) {
     const s = sectionOf(this.e, item, this.hub.coordinatorDown(item));
+    const wf = this.e.flow(item.version_id);
+    const stage = wf.stages[item.stage];
     return {
       id: item.id,
       key: `WI-${item.id}`,
+      ext_key: item.key,
+      title: item.title,
+      stage_title: FINAL.includes(item.status) ? null : stageTitle(wf, item.stage),
+      visit: this.e.store.visits(item.id, item.stage),
+      max_visits: stage?.max_visits ?? 'unbounded',
+      entered_at: this.e.store.trail(item.id).at(-1)?.ts ?? item.created_at,
+      updated_at: item.updated_at,
       name: item.name,
       status: item.status,
       stage: item.stage,
@@ -250,10 +262,13 @@ export class WfServer {
     const rows = this.items();
     const sections = (Object.keys(SECTION_TITLES) as Section[]).map((k) => ({ id: k, title: SECTION_TITLES[k], items: rows.filter((r) => r.section === k) }));
     const g = e.store.session('global');
+    // oldest first in Your move; newest first in Done
+    for (const sec of sections) sec.items.sort((a, b) => (sec.id === 'done' ? b.updated_at - a.updated_at : a.entered_at - b.entered_at));
     return {
       workflow: e.latest ? { name: e.latest.wf.name, version: e.latest.id, levels: e.latest.wf.autonomy.levels } : null,
       invalid: e.invalid?.map(formatDiagnostic) ?? null,
-      global: g ? { state: e.sessions.get('global') ? 'running' : g.state } : null,
+      global: g ? this.hub.sessionView(g) : null,
+      counts: { working: rows.filter((r) => r.section === 'agent_working').length },
       sections,
       your_move: sections[0].items.length,
     };
@@ -298,7 +313,7 @@ export class WfServer {
         st.attached = m.session;
         st.ro = !!m.ro || !row.interactive;
         this.hub.viewers.set(m.session, (this.hub.viewers.get(m.session) ?? 0) + 1);
-        send(ws, { t: 'replay', session: m.session, data: this.e.sessions.replay(row.log), ro: st.ro, live: !!this.e.sessions.get(m.session) });
+        send(ws, { t: 'replay', session: m.session, data: this.e.sessions.replay(row.log), ro: st.ro, live: !!this.e.sessions.get(m.session), view: this.hub.sessionView(row) });
         if (!this.e.sessions.get(m.session) && (row.role === 'coordinator' || row.role === 'global')) void this.hub.wake(m.session);
       } else if (m.t === 'detach') detach();
       else if (m.t === 'input' && st.attached && !st.ro && typeof m.data === 'string') this.hub.personInput(st.attached, m.data);

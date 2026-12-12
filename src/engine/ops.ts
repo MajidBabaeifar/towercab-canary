@@ -2,6 +2,7 @@
 
 import { FINAL, type Item } from '../store.ts';
 import type { Engine } from './engine.ts';
+import { entryContext } from './explain.ts';
 
 export const OP_ACTIONS = [
   'resume',
@@ -225,9 +226,9 @@ export function sectionOf(e: Engine, item: Item, coordinatorDown = false): { sec
   const open = e.store.openDecisions(item.id);
   const pick = (k: string) => open.find((d) => d.kind === k);
   const approval = pick('approval');
-  if (approval) return { section: 'your_move', reason: `approve ${approval.ref}` };
+  if (approval) return { section: 'your_move', reason: `waits for your approval (${approval.ref})` };
   const person = pick('person');
-  if (person) return { section: 'your_move', reason: `decide ${person.ref}` };
+  if (person) return { section: 'your_move', reason: decisionWhy(e, item) };
   const proposal = pick('proposal');
   if (proposal) return { section: 'your_move', reason: `confirm: ${String(proposal.prompt ?? proposal.ref).slice(0, 60)}` };
   const held = pick('held') ?? pick('complete');
@@ -243,16 +244,51 @@ export function sectionOf(e: Engine, item: Item, coordinatorDown = false): { sec
     const step = wf.stages[r.stage]?.steps.find((x) => x.id === r.step);
     if (step?.session?.talk === 'required' && !s?.last_input_at && r.status === 'running') return { section: 'your_move', reason: `talk to ${r.step}` };
     const patterns = (s?.flags.prompt_patterns as string[] | undefined) ?? [];
-    if (live && patterns.some((p) => new RegExp(p, 'm').test(live.tail.slice(-2000)))) return { section: 'your_move', reason: `${r.step} waits for a permission` };
+    if (live && waitsForPerson(live.tail, patterns)) return { section: 'your_move', reason: `${r.step} waits for a permission` };
     const idle = e.clock.ms(step?.idle_timeout ?? e.global().defaults.idle_timeout);
     if (live && r.status === 'running' && step?.kind === 'agent' && e.now() - live.lastOutputAt > idle) return { section: 'your_move', reason: `${r.step} seems idle` };
   }
   if (coordinatorDown) return { section: 'your_move', reason: 'coordinator is down' };
+  const coord = e.store.sessions(item.id).find((s) => s.role === 'coordinator');
+  const coordLive = coord ? e.sessions.get(coord.id) : undefined;
+  const coordPatterns = (coord?.flags.prompt_patterns as string[] | undefined) ?? [];
+  if (coordLive && waitsForPerson(coordLive.tail, coordPatterns))
+    return { section: 'your_move', reason: 'coordinator waits for a permission' };
   const wait = pick('wait');
-  if (wait) return wait.data.on === 'person' ? { section: 'waiting', reason: `waiting: ${wait.ref}` } : { section: 'agent_working', reason: `polling ${wait.ref}` };
+  if (wait) return wait.data.on === 'person' ? { section: 'waiting', reason: `waits for ${wait.ref}` } : { section: 'agent_working', reason: `polling ${wait.ref}` };
   const queued = runs.find((r) => r.status === 'queued');
   if (queued) return { section: 'waiting', reason: `${queued.step} queued for a session slot` };
   const running = runs.find((r) => r.status === 'running');
-  if (running) return { section: 'agent_working', reason: `${item.stage}: ${running.step}` };
-  return { section: 'agent_working', reason: `${item.stage}` };
+  if (running) return { section: 'agent_working', reason: `${running.step} running` };
+  return { section: 'agent_working', reason: 'starting' };
+}
+
+/** Terminal output without escape codes, with cursor moves read as spaces (TUIs place words by moving the cursor). */
+export function stripAnsi(s: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: ANSI
+  return s.replace(/\x1b\[\d*C/g, ' ').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b[()][0-9A-B]/g, '');
+}
+
+/** True when the end of a terminal shows one of the prompt patterns. TUIs often draw words without
+ * space characters, so spaces are ignored on both sides; patterns are case-insensitive regexes. */
+export function waitsForPerson(tail: string, patterns: string[]): boolean {
+  if (!patterns.length) return false;
+  const screen = stripAnsi(tail.slice(-4000)).replace(/\s+/g, '');
+  return patterns.some((p) => {
+    try {
+      return new RegExp(p.replace(/\s+/g, ''), 'i').test(screen);
+    } catch {
+      return screen.toLowerCase().includes(p.replace(/\s+/g, '').toLowerCase());
+    }
+  });
+}
+
+/** Why a person decision is open, in a few words: "Build asks: which VAT table?". */
+export function decisionWhy(e: Engine, item: Item): string {
+  const c = entryContext(e.store, e.flow(item.version_id), item);
+  const text = c.text ? `: ${c.text.replace(/\s+/g, ' ').slice(0, 80)}` : '';
+  if (c.reason.startsWith('exhausted ')) return `${c.reason.slice(10)} hit its visit cap`;
+  if (!c.fromTitle) return c.reason || 'needs your decision';
+  if (c.outcome === 'question') return `${c.fromTitle} asks${text}`;
+  return `${c.fromTitle} ended with ${c.outcome}${text}`;
 }

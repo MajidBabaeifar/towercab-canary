@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import AjvMod from 'ajv/dist/2020.js';
-import { buildLaunch, effectiveActor } from '../adapters.ts';
+import { buildLaunch, effectiveActor, promptPatterns } from '../adapters.ts';
 import { loadWorkflowFile } from '../config/load.ts';
 import type { AgentActor, Diagnostic, Edge, EdgeTarget, GateCond, ScriptActor, StageDef, StepDef, Workflow } from '../config/types.ts';
 import { evalExpr } from '../expr.ts';
@@ -901,7 +901,7 @@ export class Engine extends EventEmitter {
           state: 'running',
           agent_session: launch.agentSession,
           interactive: 1,
-          flags: { permissions: actor.permissions, talk: step.session?.talk ?? null, prompt_patterns: g.adapters[adapter]?.prompt_patterns ?? [] },
+          flags: { permissions: actor.permissions, talk: step.session?.talk ?? null, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) },
         },
         launch.argv,
         item.workspace ?? this.home,

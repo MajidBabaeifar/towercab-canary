@@ -3,11 +3,12 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { buildLaunch, REMOTE_COMMANDS } from '../adapters.ts';
+import { buildLaunch, promptPatterns, REMOTE_COMMANDS } from '../adapters.ts';
 import type { AgentActor, AgentHostDef } from '../config/types.ts';
 import { FINAL, type Decision, type Item, type SessionRow } from '../store.ts';
 import type { CreateInput, Engine } from './engine.ts';
-import { OpError, runOp, sectionOf, type OpAction } from './ops.ts';
+import { choiceLabels, entryContext, informLine, informText, stageTitle } from './explain.ts';
+import { OpError, runOp, sectionOf, waitsForPerson, type OpAction } from './ops.ts';
 import { loadSource, parseLine } from './sources.ts';
 
 const IMPORTANT = ['blocked', 'gate_opened', 'child_question', 'talk_required', 'done'];
@@ -129,7 +130,8 @@ export class Hub {
   }
 
   async startCoordinator(itemId: number, wake = false): Promise<void> {
-    const host = this.e.global().coordinator;
+    const g = this.e.global();
+    const host = g.coordinator;
     if (!host) return;
     const item = this.e.mustItem(itemId);
     const sid = this.coordId(itemId);
@@ -147,7 +149,7 @@ export class Hub {
     const prev = this.e.store.session(sid);
     const { adapter, launch, permissions } = this.hostLaunch('coordinator', host, item, sid, wake ? (prev?.agent_session ?? null) : null);
     this.e.spawnSession(
-      { id: sid, item_id: itemId, role: 'coordinator', name: 'coordinator', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions } },
+      { id: sid, item_id: itemId, role: 'coordinator', name: 'coordinator', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) } },
       launch.argv,
       item.workspace ?? this.e.home,
       launch.env,
@@ -157,12 +159,13 @@ export class Hub {
   }
 
   async startGlobal(wake = false): Promise<void> {
-    const host = this.e.global().global;
+    const g = this.e.global();
+    const host = g.global;
     if (!host || this.e.sessions.get('global')) return;
     const prev = this.e.store.session('global');
     const { adapter, launch, permissions } = this.hostLaunch('global', host, null, 'global', wake ? (prev?.agent_session ?? null) : null);
     this.e.spawnSession(
-      { id: 'global', item_id: null, role: 'global', name: 'global', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions } },
+      { id: 'global', item_id: null, role: 'global', name: 'global', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) } },
       launch.argv,
       this.e.home,
       launch.env,
@@ -245,9 +248,11 @@ export class Hub {
     if (ev.item === null) return;
     const host = this.e.global().coordinator;
     const g = this.e.global().global;
-    const text = `[wf] WI-${ev.item} ${ev.type}: ${JSON.stringify(ev.data)}`;
-    if (host?.inform.includes(ev.type)) this.queue(this.coordId(ev.item), text, IMPORTANT.includes(ev.type));
-    if (g?.inform.includes(ev.type) && ['blocked', 'done', 'gate_opened'].includes(ev.type)) this.queue('global', text, false);
+    const item = this.e.store.item(ev.item);
+    if (!item) return;
+    const text = informText(this.e, item, ev.type, ev.data);
+    if (host?.inform.includes(ev.type)) this.queue(this.coordId(ev.item), text, IMPORTANT.includes(ev.type), item.id);
+    if (g?.inform.includes(ev.type) && ['blocked', 'done', 'gate_opened'].includes(ev.type)) this.queue('global', text, false, item.id);
     if (ev.type === 'done' || ev.type === 'dropped' || ev.type === 'cancelled') {
       const grace = host ? this.e.clock.ms(host.final_grace) : 0;
       const t = setTimeout(() => void this.e.sessions.stop(this.coordId(ev.item as number), 2000), grace);
@@ -257,9 +262,14 @@ export class Hub {
     if (ev.type === 'decided' && ev.data.kind === 'proposal' && ev.data.choice === 'confirm') void this.executeProposal(Number(ev.data.decision));
   }
 
-  queue(sid: string, text: string, important: boolean) {
+  queue(sid: string, text: string, important: boolean, item?: number) {
     const p = this.pending.get(sid) ?? { events: [], firstAt: this.e.now(), important: false };
-    p.events.push(text);
+    // one line per item: "[wf] WI-2 title: a · b"
+    const it = item !== undefined ? this.e.store.item(item) : undefined;
+    const prefix = it ? `[wf] WI-${it.id} ${it.title}: ` : '';
+    const i = prefix ? p.events.findIndex((x) => x.startsWith(prefix)) : -1;
+    if (i >= 0) p.events[i] = `${p.events[i]} · ${text}`;
+    else p.events.push(it ? informLine(it, [text]) : text);
     p.important ||= important;
     this.pending.set(sid, p);
   }
@@ -283,7 +293,8 @@ export class Hub {
       if (now - live.lastOutputAt < IDLE_MS || (live.personInputAt && now - live.personInputAt < quiet)) continue;
       // never type into a line the person has started but not sent
       if (this.lineBuf.get(sid)) continue;
-      live.write(`${p.events.join('\n')}\r`);
+      // one line per item, sent one by one so a TUI never receives a bare newline mid-message
+      live.write(`${p.events.join(' | ')}\r`);
       this.pending.delete(sid);
     }
     // hibernate idle, unviewed hosts
@@ -354,8 +365,23 @@ export class Hub {
 
   describe(item: Item) {
     const sec = sectionOf(this.e, item, this.coordinatorDown(item));
+    const wf = this.e.flow(item.version_id);
+    const stage = wf.stages[item.stage];
+    const ctx = entryContext(this.e.store, wf, item);
+    const route = wf.workflows.find((w) => w.id === item.route);
     return {
       id: `WI-${item.id}`,
+      key: item.key,
+      title: item.title,
+      route_title: route?.title ?? item.route,
+      stage_title: stageTitle(wf, item.stage),
+      stage_description: stage?.description ?? null,
+      visit: this.e.store.visits(item.id, item.stage),
+      max_visits: stage?.max_visits ?? 'unbounded',
+      entered_at: this.e.store.trail(item.id).at(-1)?.ts ?? item.created_at,
+      context: ctx,
+      blocked_reason: item.blocked_reason,
+      ask: item.ask,
       name: item.name,
       status: item.status,
       autonomy: item.autonomy,
@@ -366,12 +392,72 @@ export class Hub {
       rev: item.rev,
       carried: item.carried,
       progress: this.e.progress(item),
-      steps: this.e.store.stepRuns(item.id).slice(-20).map((r) => ({ stage: r.stage, visit: r.visit, step: r.step, attempt: r.attempt, status: r.status, outcome: r.outcome, error: r.error, outputs: r.outputs })),
-      open: this.e.store.openDecisions(item.id).map((d) => ({ id: d.id, kind: d.kind, ref: d.ref, prompt: d.prompt, choices: d.choices })),
-      sessions: this.e.store.sessions(item.id).map((s) => ({ id: s.id, role: s.role, name: s.name, state: s.state })),
+      steps: this.e.store
+        .stepRuns(item.id)
+        .slice(-60)
+        .map((r) => ({
+          id: r.id,
+          stage: r.stage,
+          stage_title: stageTitle(wf, r.stage),
+          entry: r.entry,
+          visit: r.visit,
+          step: r.step,
+          actor: r.actor,
+          kind: wf.stages[r.stage]?.steps.find((x) => x.id === r.step)?.kind ?? null,
+          attempt: r.attempt,
+          status: r.status,
+          outcome: r.outcome,
+          error: r.error,
+          outputs: r.outputs,
+          session: r.session_id,
+          started_at: r.started_at,
+          ended_at: r.ended_at,
+        })),
+      open: this.e.store.openDecisions(item.id).map((d) => ({
+        id: d.id,
+        kind: d.kind,
+        ref: d.ref,
+        prompt: d.prompt,
+        choices: d.choices,
+        labels: d.stage ? choiceLabels(wf, d.stage, d.kind, d.choices, (d.data.map as Record<string, string>) ?? {}) : {},
+        comment: d.data.comment ?? null,
+        relayed: !!d.data.relayed,
+        from: d.data.from ?? null,
+      })),
+      sessions: this.e.store.sessions(item.id).map((s) => this.sessionView(s)),
       trail: this.e.store.trail(item.id),
       fields: item.fields,
       labels: item.labels,
+    };
+  }
+
+  /** A session for the UI: state glyph, labels, live or not (UI-5). */
+  sessionView(s: SessionRow) {
+    const live = this.e.sessions.get(s.id);
+    const now = this.e.now();
+    let state: 'working' | 'needs_you' | 'idle' | 'done' | 'asleep' | 'crashed' = 'done';
+    if (s.state === 'hibernated') state = 'asleep';
+    else if (s.state === 'crashed') state = 'crashed';
+    else if (live) {
+      const patterns = (s.flags.prompt_patterns as string[] | undefined) ?? [];
+      if (waitsForPerson(live.tail, patterns)) state = 'needs_you';
+      else state = now - live.lastOutputAt < 3000 ? 'working' : 'idle';
+    }
+    return {
+      id: s.id,
+      role: s.role,
+      name: s.name,
+      state: s.state,
+      glyph: state,
+      live: !!live,
+      adapter: s.adapter,
+      actor: s.actor,
+      permissions: (s.flags.permissions as string | undefined) ?? null,
+      interactive: !!s.interactive,
+      step_run: s.step_run,
+      started_at: s.started_at,
+      ended_at: s.ended_at,
+      exit_code: s.exit_code,
     };
   }
 

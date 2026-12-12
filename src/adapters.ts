@@ -9,6 +9,14 @@ export const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 export const WF_MAIN = join(SRC_DIR, 'cli', 'wf.ts');
 export const NODE_ARGS = ['--disable-warning=ExperimentalWarning'];
 
+/** Terminal text that means a Claude Code session waits for the person (trust and permission prompts). */
+export const CLAUDE_PROMPT_PATTERNS = ['Do you trust the files in this folder', 'Is this a project you created or one you trust', 'Do you want to proceed', 'Do you want to make this edit'];
+
+export function promptPatterns(adapter: string, configured: string[] | undefined): string[] {
+  if (configured?.length) return configured;
+  return adapter === 'claude' ? CLAUDE_PROMPT_PATTERNS : [];
+}
+
 /** Remote tools agents may never run (SAF-3). */
 export const REMOTE_COMMANDS = ['glab', 'gh', 'curl', 'wget', 'ssh', 'scp', 'rsync', 'nc', 'ncat', 'telnet', 'ftp', 'sftp'];
 
