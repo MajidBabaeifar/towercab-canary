@@ -36,5 +36,20 @@ Agents cannot run remote tools and do not see secret environment variables.
   plus `security.agent_disallowed_commands`: in Claude Code's deny list and checked again by the
   PreToolUse hook against every word of a Bash command. Env vars matching `env_deny`
   (default `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, `*_KEY`, `AWS_*`) are removed.
+- When wf runs inside a Claude Code session (`CLAUDECODE` set), agents get none of that session's
+  `CLAUDE*` variables (ids, sockets, child markers), except `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_USE_*`.
 - `security.unsafe_agent_args: refuse` rejects agent args like `--dangerously-skip-permissions`.
-- Verified by: `security: env deny filters secrets`, `security: unsafe agent args are refused`
+- Verified by: `security: env deny filters secrets`, `security: unsafe agent args are refused`,
+  `security: agents do not inherit a parent Claude Code session`
+
+### SAF-4 · Pre-trusted workspaces
+
+Claude Code does not ask whether to trust a folder wf created for an item.
+
+- Before wf launches a `claude` session it sets `projects["<cwd>"].hasTrustDialogAccepted = true`
+  in Claude Code's config (`$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`), keeping every
+  other key. Only for folders wf owns: item workspaces under `<home>/run/ws/` and the wf home (the
+  global agent's folder). The file is rewritten atomically; an unreadable file is left alone.
+- `security.pretrust_workspaces: false` switches this off; then Claude Code's prompt is detected
+  instead (UI-9).
+- Verified by: `security: claude sessions start in pre-trusted workspaces`

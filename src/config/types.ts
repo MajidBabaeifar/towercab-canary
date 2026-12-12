@@ -180,7 +180,7 @@ export interface Workflow {
   adapters: Record<string, AdapterDef>;
   autonomy: { levels: string[]; default: string; raise_after_start: 'allow' | 'refuse' };
   limits: { max_running_sessions: number; max_live_coordinators: number };
-  security: { unsafe_agent_args: 'refuse' | 'allow'; env_deny: string[]; agent_disallowed_commands: string[] };
+  security: { unsafe_agent_args: 'refuse' | 'allow'; env_deny: string[]; agent_disallowed_commands: string[]; pretrust_workspaces: boolean };
   defaults: Defaults;
   workflows: RouteDef[];
   coordinator?: AgentHostDef;

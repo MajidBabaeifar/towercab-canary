@@ -154,7 +154,7 @@ function G({ s, title }: { s: string; title?: string }) {
   );
 }
 
-const PERMISSION_NAMES: Record<string, string> = { read_only: 'plan mode (no edits)', edit: 'accepts edits', auto: 'auto (no prompts)' };
+const PERMISSION_NAMES: Record<string, string> = { read_only: 'read-only (no edits)', edit: 'accepts edits', auto: 'auto (no prompts)' };
 
 function visitText(visit: number, max: number | 'unbounded'): string {
   if (visit <= 1) return '';
@@ -680,7 +680,7 @@ function App() {
     if (!detail) return [] as SessionView[];
     // agents get tabs; scripts, checks and polls open from Outputs (or by deep link)
     const latest = new Map<string, SessionView>();
-    for (const s of detail.sessions) if (s.role === 'step' || s.role === 'helper' || s.id === route.tab) latest.set(s.name, s);
+    for (const s of detail.sessions) if (s.role === 'step' || s.role === 'helper' || (s.id === route.tab && s.role !== 'coordinator')) latest.set(s.name, s);
     const coord = detail.sessions.filter((s) => s.role === 'coordinator');
     const others = [...latest.values()].sort((a, b) => b.started_at - a.started_at);
     return [...coord, ...others];

@@ -42,6 +42,7 @@ test('adapters: claude argv carries permission mode and mcp config', () => {
   assert.deepEqual(mcp.mcpServers.wf.args.slice(-1), ['mcp']);
   assert.equal(mcp.mcpServers.wf.env.WF_SESSION, 's1');
   const settings = JSON.parse(at('--settings'));
+  assert.deepEqual(settings.permissions.allow, ['mcp__wf']);
   assert.ok(settings.permissions.deny.includes('Bash(gh:*)'));
   assert.ok(settings.permissions.deny.includes('Bash(kubectl:*)'));
   assert.ok(settings.permissions.deny.includes('Bash(git push:*)'));
@@ -50,6 +51,9 @@ test('adapters: claude argv carries permission mode and mcp config', () => {
   // resume continues the agent's own session and does not repeat the prompt
   const r = buildLaunch({ ...base, actor: actor(), adapter: 'claude', resume: 'abc', permissions: 'read_only' });
   assert.equal(r.argv[r.argv.indexOf('--resume') + 1], 'abc');
-  assert.equal(r.argv[r.argv.indexOf('--permission-mode') + 1], 'plan');
+  assert.equal(r.argv[r.argv.indexOf('--permission-mode') + 1], 'default');
+  const rs = JSON.parse(r.argv[r.argv.indexOf('--settings') + 1]);
+  assert.ok(['Edit', 'Write', 'NotebookEdit'].every((t) => rs.permissions.deny.includes(t)));
+  assert.ok(!settings.permissions.deny.includes('Edit'), 'an edit actor may edit');
   assert.ok(!r.argv.includes('do it'));
 });

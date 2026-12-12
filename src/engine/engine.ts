@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join, resolve } from 'node:path';
 import AjvMod from 'ajv/dist/2020.js';
 import { buildLaunch, effectiveActor, promptPatterns } from '../adapters.ts';
+import { ownedByWf, trustFolder } from '../claude-trust.ts';
 import { loadWorkflowFile } from '../config/load.ts';
 import type { AgentActor, Diagnostic, Edge, EdgeTarget, GateCond, ScriptActor, StageDef, StepDef, Workflow } from '../config/types.ts';
 import { evalExpr } from '../expr.ts';
@@ -17,6 +18,17 @@ import { computeName, exprEnv, itemView, renderTemplate, resolveRef } from './co
 const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as new (o: object) => {
   compile(s: object): ((d: unknown) => boolean) & { errors?: { instancePath: string; message?: string }[] | null };
 };
+
+/**
+ * When wf itself runs inside a Claude Code session (CLAUDECODE is set), that session's own variables
+ * (session ids, sockets, child markers) must not reach wf's agents. Kept: the config dir and the
+ * provider choices a person sets (CLAUDE_CODE_USE_*).
+ */
+export function dropParentClaudeEnv(env: Record<string, string>): Record<string, string> {
+  if (!env.CLAUDECODE) return env;
+  for (const k of Object.keys(env)) if (/^CLAUDE/.test(k) && k !== 'CLAUDE_CONFIG_DIR' && !k.startsWith('CLAUDE_CODE_USE_')) delete env[k];
+  return env;
+}
 
 export class Aborted extends Error {
   constructor() {
@@ -629,6 +641,7 @@ export class Engine extends EventEmitter {
   baseEnv(item: Item | null, sessionId: string, agent: boolean): Record<string, string> {
     const wf = this.global();
     const env = agent ? filterEnv(process.env, wf.security.env_deny) : (Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>);
+    if (agent) dropParentClaudeEnv(env);
     return {
       ...env,
       ...noPushEnv(this.runDir),
@@ -656,6 +669,14 @@ export class Engine extends EventEmitter {
 
   spawnSession(row: Omit<SessionRow, 'started_at' | 'ended_at' | 'last_output_at' | 'last_input_at' | 'exit_code' | 'log'>, argv: string[], cwd: string, env: Record<string, string>, append = false) {
     if (this.stopping) throw new Aborted();
+    // SAF-4: Claude Code starts without its folder-trust prompt in folders wf created
+    if (row.adapter === 'claude' && this.global().security.pretrust_workspaces && ownedByWf(this.home, cwd)) {
+      try {
+        trustFolder(cwd);
+      } catch (e) {
+        this.event(row.item_id, 'trust_failed', { folder: cwd, error: (e as Error).message });
+      }
+    }
     const log = join(this.runDir, 'sessions', `${row.id}.log`);
     const existing = this.store.session(row.id);
     if (existing) this.store.patchSession(row.id, { state: 'running', ended_at: null, exit_code: null, agent_session: row.agent_session, started_at: this.now() });

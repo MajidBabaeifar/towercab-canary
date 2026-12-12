@@ -22,8 +22,10 @@ Every agent and script runs in its own terminal that a person can attach to and 
 
 An adapter says how an agent CLI is started.
 
-- `claude`: Claude Code with wf's MCP tools and `--permission-mode` from `permissions`
-  (read_only → `plan`, edit → `acceptEdits`, auto → `bypassPermissions`). `shell`: any CLI from an
+- `claude`: Claude Code with wf's MCP tools (pre-allowed: `permissions.allow: [mcp__wf]`, since the
+  tools enforce AGT-8 themselves) and `--permission-mode` from `permissions`
+  (read_only → `default` with Edit, Write and NotebookEdit denied, edit → `acceptEdits`,
+  auto → `bypassPermissions`). `shell`: any CLI from an
   argv template (no resume, no tools). `mock`: scripted fake agent from the actor's `mock` file or a
   default that submits a passing output. `codex` and `opencode` are declared and refuse to launch.
 - Prompt patterns: `adapters.<id>.prompt_patterns` (case-insensitive regexes, spaces ignored, since

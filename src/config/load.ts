@@ -452,7 +452,7 @@ function buildDefaults(ctx: Ctx, d: Obj): Defaults {
 
 function buildSecurity(ctx: Ctx, v: unknown): Workflow['security'] {
   const s = isObj(v) ? v : {};
-  keys(ctx, ['security'], s, ['unsafe_agent_args', 'env_deny', 'agent_disallowed_commands', 'allow_push']);
+  keys(ctx, ['security'], s, ['unsafe_agent_args', 'env_deny', 'agent_disallowed_commands', 'allow_push', 'pretrust_workspaces']);
   if (s.allow_push === true) ctx.err(['security', 'allow_push'], 'E108', 'allow_push: true is rejected: wf never pushes');
   const u = s.unsafe_agent_args ?? 'refuse';
   if (u !== 'refuse' && u !== 'allow') ctx.err(['security', 'unsafe_agent_args'], 'E103', 'must be refuse or allow');
@@ -460,6 +460,7 @@ function buildSecurity(ctx: Ctx, v: unknown): Workflow['security'] {
     unsafe_agent_args: u as 'refuse' | 'allow',
     env_deny: s.env_deny === undefined ? ['*TOKEN*', '*SECRET*', '*PASSWORD*', '*_KEY', 'AWS_*'] : strList(ctx, ['security', 'env_deny'], s.env_deny),
     agent_disallowed_commands: strList(ctx, ['security', 'agent_disallowed_commands'], s.agent_disallowed_commands),
+    pretrust_workspaces: s.pretrust_workspaces !== false,
   };
 }
 

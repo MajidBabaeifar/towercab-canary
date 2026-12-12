@@ -54,7 +54,8 @@ export function effectiveActor(a: AgentActor, level: string): AgentActor {
   return { ...a, model: pl.model ?? a.model, permissions: pl.permissions ?? a.permissions, args: pl.args ?? a.args };
 }
 
-const PERMISSION_MODE = { read_only: 'plan', edit: 'acceptEdits', auto: 'bypassPermissions' } as const;
+const PERMISSION_MODE = { read_only: 'default', edit: 'acceptEdits', auto: 'bypassPermissions' } as const;
+const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
 
 export function buildLaunch(i: LaunchInput): Launch {
   const actor = effectiveActor(i.actor, i.level);
@@ -77,8 +78,11 @@ export function buildLaunch(i: LaunchInput): Launch {
       };
       const deny = [...REMOTE_COMMANDS, ...i.disallowed].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`]);
       deny.push('Bash(git push:*)', 'Bash(git fetch:*)', 'Bash(git clone:*)', 'Bash(git pull:*)', 'WebFetch');
+      // read_only: Claude's normal mode, but no file edits (plan mode would ask before every wf tool)
+      if (perms === 'read_only') deny.push(...EDIT_TOOLS);
       const settings = {
-        permissions: { deny },
+        // wf's own tools are always allowed: they enforce the owner's-word rule themselves (AGT-8)
+        permissions: { allow: ['mcp__wf'], deny },
         hooks: {
           PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `${shq(process.execPath)} ${NODE_ARGS.join(' ')} ${shq(WF_MAIN)} hook pretool` }] }],
         },
