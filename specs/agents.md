@@ -1,0 +1,79 @@
+# Agents and sessions
+
+Status: Draft
+Prefix: AGT
+
+## Purpose
+
+Agents and scripts run in terminal sessions a person can watch and type into. Each item has a
+coordinator; one global agent sees all items. Agents change things only with the owner's word.
+
+## Requirements
+
+### AGT-1 · Sessions in a terminal
+
+Every agent and script runs in its own terminal that a person can attach to and type into.
+
+- A PTY per session (`node-pty`); output is kept as a replay log under `run/sessions/`.
+- Verified by: `sessions: output is captured and replayable`
+
+### AGT-2 · Adapters
+
+An adapter says how an agent CLI is started.
+
+- `claude`: Claude Code with wf's MCP tools and `--permission-mode` from `permissions`
+  (read_only → `plan`, edit → `acceptEdits`, auto → `bypassPermissions`). `shell`: any CLI from an
+  argv template (no resume, no tools). `mock`: scripted fake agent from the actor's `mock` file or a
+  default that submits a passing output. `codex` and `opencode` are declared and refuse to launch.
+- Verified by: `adapters: mock agent submits outputs`, `adapters: codex refuses to launch`,
+  `adapters: claude argv carries permission mode and mcp config`
+
+### AGT-3 · Coordinator
+
+Each item has one long-lived coordinator session that hears about important events.
+
+- Events in `inform` are sent when the coordinator is idle and nobody typed in `person_quiet`,
+  after `debounce`. At most `max_live_coordinators` are live; a crashed one restarts.
+- Verified by: `coordinator: informs are debounced and sent when idle`
+
+### AGT-4 · Hibernate and wake
+
+Idle, unviewed agents go to sleep and wake when needed.
+
+- After `hibernate_after` idle and unviewed, the session stops; selecting the row, attaching,
+  typing or an important inform resumes it.
+- Verified by: `coordinator: hibernates and wakes on attach`
+
+### AGT-5 · Child questions
+
+A step agent's question goes to the coordinator first, and to the person only if it can't answer.
+
+- It reaches Your move if the coordinator is down or does not answer within `relay_timeout`.
+- Verified by: `coordinator: child question relays to the person after timeout`
+
+### AGT-6 · Helpers and the writer lock
+
+The coordinator can start a few read-only helpers, and edits only when no builder is writing.
+
+- `wf_spawn` (or a message to an ended child) starts a read-only helper; at most 2 per item.
+  `edits: never` denies coordinator edits; `while_no_writer` allows them while no edit-permission
+  step runs.
+- Verified by: `coordinator: at most two helpers`, `coordinator: writer lock`
+
+### AGT-7 · Tools
+
+Agents talk to wf through MCP tools served by `wf mcp`.
+
+- Step agents: `wf_context`, `wf_submit`, `wf_message`, local git. Coordinator: `wf_item`, `wf_op`,
+  `wf_ask`, `wf_propose`, `wf_spawn`. Global agent: those for any item plus `wf_items`,
+  `wf_create`, `wf_load`, `wf_reload`.
+- Verified by: `mcp: tools listed by role`
+
+### AGT-8 · The owner's word
+
+Agents may only do harmless things on their own; anything else needs the owner's word.
+
+- Own initiative: read, message, ask, note, rename, escalate, rerun failed steps, lower autonomy
+  (`max_own_actions_per_hour`). Any other action must quote a recent owner prompt asking for it
+  (seen in that session in the last hour), or become a proposal the owner confirms.
+- Verified by: `owner word: other actions need a quote or become a proposal`

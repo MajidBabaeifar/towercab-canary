@@ -1,0 +1,174 @@
+# Workflow file
+
+Status: Draft
+Prefix: WF
+
+## Purpose
+
+One YAML file, `<home>/workflow.yaml`, says which stages a work item goes through, who runs each
+step, and where the item goes next. wf checks it before using it.
+
+## Requirements
+
+### WF-1 · Top-level keys
+
+The file has a fixed set of top-level keys, and a few of them are required.
+
+- Keys: `version` (1 or 2), `name`, `description`, `templates`, `variables`, `sources`, `actors`,
+  `adapters`, `autonomy`, `limits`, `security`, `defaults`, `workflows`, `coordinator`, `global`,
+  `naming`, `stages`. Unknown keys are errors.
+- Required: `version`, `name`, at least one actor, one source and one stage. Version 2 also requires
+  `coordinator` and `global`.
+- Verified by: `workflow: required keys are reported`, `workflow: unknown top-level key is an error`
+
+### WF-2 · Version 1 files
+
+A version 1 file still loads, through a compatibility shim.
+
+- The shim adds a default coordinator/global entry using the first agent actor and fills
+  `defaults.session.context: fresh` when absent.
+- Verified by: `workflow: version 1 file loads through the shim`
+
+### WF-3 · General value rules
+
+Durations, commands and paths follow one set of rules everywhere.
+
+- Durations are ISO 8601 (`PT30M`, `P2D`). Commands are an argv list or a shell string. Paths are
+  relative to the home and may not leave it.
+- Verified by: `workflow: durations parse as ISO 8601`, `workflow: path leaving the home is an error`
+
+### WF-4 · Variables, placeholders and templates
+
+A file can reuse values and blocks instead of repeating them.
+
+- `variables` are read as `${var.x}`; `${WF_HOME}`, `${WF_ITEM}`, `${WF_WORKSPACE}`, `${WF_STAGE}`,
+  `${WF_STEP}` are filled at run time. `templates.<name>` holds a mapping that any mapping in
+  `stages`, `actors` or `steps` can pull in with `extends: <name>`; the local keys win.
+- Verified by: `workflow: extends merges a template under local keys`, `workflow: variables are substituted`
+
+### WF-5 · Sources
+
+A source is where items come from.
+
+- Kinds: `manual`, `mock` (`path` glob of fixture files), `plugin` (`module`, `options`).
+- Keys: `autonomy_from` (`{label: regex}` or `{field}`), `require_autonomy`, `accept` (expression) +
+  `accept_reason`, `defaults` (repo, base_branch, priority, labels), `branch` (default
+  `wf/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route).
+- Verified by: `sources: mock source loads fixtures`, `sources: accept refuses with the reason`,
+  `sources: autonomy from a label`
+
+### WF-6 · Actors and adapters
+
+An actor is who runs a step, and its kind follows from its keys.
+
+- `agent`: adapter, model, `permissions` (read_only | edit | auto), args, `per_level`, command,
+  mock, writes, env.
+- `script`: `run`, `timeout` (default PT30M), `idempotent`, writes, env.
+- `human`: `human: true`, description.
+- `adapters.<id>`: command, extra_args, env, prompt_patterns.
+- Verified by: `workflow: actor kind follows its keys`
+
+### WF-7 · Autonomy, limits, security, defaults
+
+Global settings steer autonomy levels, concurrency, safety and fallbacks.
+
+- `autonomy`: `levels` (lowest first), `default`, `raise_after_start: allow|refuse`.
+- `limits`: `max_running_sessions` (4), `max_live_coordinators` (8).
+- `security`: `unsafe_agent_args: refuse|allow`, `env_deny` (globs), `agent_disallowed_commands`.
+  `allow_push: true` is rejected.
+- `defaults`: session, retries, timeouts, visit caps, workspace, repo/base branch, shell and lint
+  rules, `person_quiet` (PT60S), `output_nudges` (2).
+- Verified by: `workflow: allow_push true is rejected`, `workflow: defaults fill limits`
+
+### WF-8 · Routes
+
+An item takes the first workflow (route) whose condition is true.
+
+- `workflows` is an ordered list of `{id, title, when, type, stages}`. The last one has no `when`
+  and is the fallback. A source's `workflow` key or an explicit choice at creation wins.
+- Verified by: `engine: route is the first true when`, `workflow: last route must have no when`
+
+### WF-9 · Stages
+
+A stage runs its steps, then its gate, then follows an edge.
+
+- Keys: `id`, `title`, `phase` (default title), `description`, `progress: show|hide`, `steps`,
+  `gate`, `on`, `max_visits`, `on_exhausted`. Stages are a library: each workflow lists which ones
+  are on its line.
+- Verified by: `workflow: route naming an unknown stage is an error`
+
+### WF-10 · Steps
+
+Each step names exactly one way of being run.
+
+- `actor: <agent>` needs `prompt` and a `session` with `context` (fresh | continue | resume
+  `<step>`), optional `talk: required`, `complete: person`, `available.until`.
+- `actor: <script>` with `args`; `actor: <human>`: one enum output lists the outcomes;
+  `actors: [a, b]` runs in parallel, aggregate `all_pass`; `wait:` polls with `until`, `every`
+  (min PT10S), `outcomes`, `person_outcomes`, `timeout: {after, outcome}`, `retry`,
+  `on: person|system`.
+- Any step: `when`, `retry`, `timeout`, `allow_failure`, `on_restart` (rerun|resume|block),
+  JSON-schema `output`s or an outcome enum, `inputs` reading earlier outputs.
+- Verified by: `workflow: step needs exactly one runner`, `workflow: agent step needs a session context`,
+  `workflow: wait every below PT10S is an error`
+
+### WF-11 · Gates
+
+A gate is a list of conditions checked after the steps.
+
+- `check: <command>` (+ `else`, `timeout`); `verdict: <step>` or `{step, output, field}` (output
+  and field default to `verdict`) + `map`; `any: [...]` (+ `else`); `approval: {id, prompt,
+  choices, map, comment: optional|required|{required_if}, by: person}`. Each may have `when`.
+- Verified by: `engine: check gate failing takes else`, `engine: verdict gate maps the value`,
+  `engine: approval waits for the person`
+
+### WF-12 · Edges
+
+After a stage, its outcome picks where the item goes.
+
+- `on: {outcome: target}`; a target is a string, `{to, carry, reset_visits}`, or a list of
+  `{if, to, ...}` (first match wins). Targets: any stage, `@start`, `done`, `dropped`, `blocked`.
+- Without an edge: `pass` goes to the next stage on the line, `error` blocks, `default` catches the
+  rest. `max_visits` (int | `unbounded`) caps entries; then `on_exhausted`, else blocked.
+- Verified by: `engine: pass without edge goes to next stage`, `engine: back edge until max_visits then on_exhausted`,
+  `engine: conditional edge first match wins`, `engine: @start picks the route again`
+
+### WF-13 · Coordinator, global, naming
+
+The file configures the per-item coordinator, the global agent and how items are named.
+
+- `coordinator`: `actor`, `prompt`, `inform` (subset of gate_opened, blocked, step_failed, verdict,
+  child_question, talk_required, done), `debounce`, `relay_timeout`, `hibernate_after`,
+  `final_grace`, `own_initiative`, `max_own_actions_per_hour`, `edits: never|while_no_writer`.
+- `global`: `actor`, `prompt`, `inform`, `debounce`, `hibernate_after`, `own_initiative`,
+  `max_own_actions_per_hour`.
+- `naming`: `key.field`, `type` (labels regex, field map, default), `hint` (field,
+  `refine: coordinator|none`). Names look like `<hint> - <type>(<KEY>)`.
+- Verified by: `naming: hint, type and key make the name`
+
+### WF-14 · Expressions
+
+Conditions are small expressions over the item and its run.
+
+- Literals, lists, dotted names, `! && ||`, `== != < <= > >=`, `in`, `exists(ref)`,
+  `visits('stage')`. Names: `item.*`, `autonomy` (compared by level order), `mode`, `var.*`,
+  `stage`, `visit`, `carried.*`, step and approval references.
+- Verified by: `expr: operators and precedence`, `expr: autonomy compares by level order`,
+  `expr: exists and visits`
+
+### WF-15 · Validation
+
+`wf validate` reports problems with their place in the file, and every valid load is a new version.
+
+- Errors carry `file:line:col`. Warnings are lint rules that `defaults.lint.<rule>: off` silences.
+  Reserved future keys are rejected with E900.
+- Verified by: `workflow: errors carry line and column`, `workflow: lint warning can be switched off`,
+  `workflow: reserved key is E900`
+
+## Out of scope
+
+- Migrating items between workflow versions.
+
+## Decisions
+
+- YAML is read with the `yaml` package so errors carry positions; schemas with `ajv`.

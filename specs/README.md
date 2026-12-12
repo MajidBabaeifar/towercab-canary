@@ -1,12 +1,27 @@
 # Specs
 
-Towercab is a personal assistant that walks the owner's intents to production with agents, and
-lets the owner follow and steer each one as a chat.
+These files say what wf does. They are the source of truth: the code follows them, and a behaviour
+change starts here, in the same commit as the code.
 
-| File | Prefix | Area |
-| --- | --- | --- |
-| [delivery.md](delivery.md) | DEL | An intent's way to production: stages, gates, autonomy, builder and verifier |
-| [chat.md](chat.md) | CHAT | The page: the sidebar tree, the status at a glance, the chat and its header |
+The base is the note *wf: short spec (as implemented)*. Features taken over from Towercab are added
+one by one, each as new rows in these files.
 
-Each file has Status, Prefix, Purpose, Requirements, Out of scope and Decisions. A requirement is
-one plain sentence, then the detail and how it is verified. IDs are never reused.
+## How a requirement is written
+
+Each requirement is a `### <ID> · <name>` heading, one plain sentence a person can follow, then the
+technical detail and how it is verified. IDs are never reused; a dropped row says `Removed: <why>`.
+`Verified by` names test titles in `tests/` (exact `test(...)` names), a command, or `manual`.
+
+Status line: `Draft` = agreed, not built. `Live: <IDs>` lists the built rows.
+
+## Areas
+
+| Spec | Prefix | Covers |
+|---|---|---|
+| [workflow.md](workflow.md) | WF | The workflow YAML: keys, sources, actors, routes, stages, steps, gates, edges, expressions, validation |
+| [engine.md](engine.md) | ENG | Items, stage runs, failures, workspaces, admission, timers, versions, restart, sections, operator actions |
+| [agents.md](agents.md) | AGT | Sessions and adapters, the coordinator, the global agent, MCP tools, the owner's-word rule |
+| [ui.md](ui.md) | UI | The browser page: sidebar, header, terminal, shortcuts, deep links |
+| [cli.md](cli.md) | CLI | The `wf` command |
+| [safety.md](safety.md) | SAF | Local-only server, token, no pushing, no remote tools, env filtering |
+| [delivery.md](delivery.md) | DEL | The delivery example in `examples/delivery` |
