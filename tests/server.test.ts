@@ -60,7 +60,8 @@ test('api: state lists sections and invalid banner', async () => {
       s.sections.map((x) => x.title),
       ['🫵 Your move', '🤖 Agent working', '💤 Waiting', '✅ Done'],
     );
-    assert.equal(s.sections[0].items[0].reason, 'approve G1');
+    assert.equal(s.sections[0].items[0].reason, 'waits for your approval (G1)');
+    assert.equal(s.sections[0].items[0].stage_title, 'a');
     assert.equal(s.your_move, 1);
     assert.equal(s.invalid, null);
     writeFileSync(join(home, 'workflow.yaml'), 'version: 2\nname: broken\n');

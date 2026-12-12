@@ -118,7 +118,9 @@ Every item sits in exactly one section that says who has to act.
   seems idle, held finished agent, coordinator down, proposal waiting, talk required.
   🤖 Agent working: agent, gate check, system wait or coordinator working.
   💤 Waiting: a person-side poll, or queued. ✅ Done: done, dropped or cancelled.
-  Each row has a short reason.
+  Each row has a short reason that does not repeat the stage: `waits for your approval (G1)`,
+  `Build asks: which VAT table?`, `verify hit its visit cap`, `make running`, `coordinator waits for
+  a permission`.
 - Verified by: `sections: one section per item with a reason`
 
 ### ENG-15 · Operator actions

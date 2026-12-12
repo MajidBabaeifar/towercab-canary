@@ -26,6 +26,9 @@ An adapter says how an agent CLI is started.
   (read_only → `plan`, edit → `acceptEdits`, auto → `bypassPermissions`). `shell`: any CLI from an
   argv template (no resume, no tools). `mock`: scripted fake agent from the actor's `mock` file or a
   default that submits a passing output. `codex` and `opencode` are declared and refuse to launch.
+- Prompt patterns: `adapters.<id>.prompt_patterns` (case-insensitive regexes, spaces ignored, since
+  TUIs draw words with cursor moves). The `claude` adapter has built-in ones for Claude Code's folder
+  trust and permission prompts.
 - Verified by: `adapters: mock agent submits outputs`, `adapters: codex refuses to launch`,
   `adapters: claude argv carries permission mode and mcp config`
 
@@ -33,7 +36,9 @@ An adapter says how an agent CLI is started.
 
 Each item has one long-lived coordinator session that hears about important events.
 
-- Events in `inform` are queued and typed in as one batch after `debounce`, once the coordinator
+- Events in `inform` are written as plain sentences, one line per item (`[wf] WI-2 order export as
+  CSV: G1 spec approval is open and waits for the owner (approve | rework | owner) · review_spec gave
+  verdict pass`), never JSON. They are queued and typed in as one batch after `debounce`, once the coordinator
   has been quiet for 1.5 s, nobody typed in `person_quiet`, and the person has no unsent line in
   that terminal. At most `max_live_coordinators` are live (the stalest unviewed one hibernates to
   make room); a crashed one restarts, at most 3 times in 10 minutes.

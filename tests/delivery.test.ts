@@ -105,3 +105,24 @@ test('delivery: scripts write jsonl records', () => {
   assert.equal(tracker[0].item, 'WI-9');
   assert.equal(tracker[0].state, 'In Review');
 });
+
+test('explain: a decision says why the item is there and where each choice leads', async () => {
+  const b = await boot(exampleHome());
+  try {
+    const it = b.e.create({
+      title: 'tax rules',
+      source: 'manual',
+      labels: ['ai-a3'],
+      fields: { mock: { make: { outcome: 'question', outputs: { report: { summary: 'Which VAT table applies to B2B?' } } } } },
+    });
+    await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'person'), 20_000, 'owner decision');
+    const { sectionOf } = await import('../src/engine/ops.ts');
+    assert.deepEqual(sectionOf(b.e, b.e.mustItem(it.id)), { section: 'your_move', reason: 'Build asks: Which VAT table applies to B2B?' });
+    const d = b.hub.describe(b.e.mustItem(it.id));
+    assert.equal(d.stage_title, 'Owner decides');
+    assert.equal(d.context.text, 'Which VAT table applies to B2B?');
+    assert.deepEqual(d.open[0].labels, { build: 'Build', plan: 'Write plan', spec: 'Write spec', start: 'Start over', done: 'Done', dropped: 'Dropped' });
+  } finally {
+    await b.close();
+  }
+});

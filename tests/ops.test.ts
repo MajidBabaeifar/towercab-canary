@@ -103,9 +103,9 @@ stages:
     await until(() => b.store.openDecisions(ap.id).length && b.store.openDecisions(wt.id).length && b.store.activeStepRuns(run.id).length);
     b.e.block(bl.id, 'stuck');
     const sec = (id: number) => sectionOf(b.e, b.e.mustItem(id));
-    assert.deepEqual(sec(ap.id), { section: 'your_move', reason: 'approve G1' });
-    assert.deepEqual(sec(wt.id), { section: 'waiting', reason: 'waiting: poll' });
-    assert.deepEqual(sec(run.id), { section: 'agent_working', reason: 'r: x' });
+    assert.deepEqual(sec(ap.id), { section: 'your_move', reason: 'waits for your approval (G1)' });
+    assert.deepEqual(sec(wt.id), { section: 'waiting', reason: 'waits for poll' });
+    assert.deepEqual(sec(run.id), { section: 'agent_working', reason: 'x running' });
     assert.deepEqual(sec(bl.id), { section: 'your_move', reason: 'blocked: stuck' });
     await runOp(b.e, run.id, { action: 'cancel', reason: 'done with it' });
     assert.deepEqual(sec(run.id), { section: 'done', reason: 'cancelled' });

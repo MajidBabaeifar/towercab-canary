@@ -10,7 +10,7 @@ if (existsSync(repo)) rmSync(repo, { recursive: true, force: true });
 mkdirSync(join(repo, 'src'), { recursive: true });
 mkdirSync(join(repo, 'tests'), { recursive: true });
 writeFileSync(join(repo, 'README.md'), '# Demo shop\n\nA tiny repo for the wf delivery example.\n');
-writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'demo-shop', private: true, type: 'module', scripts: { test: 'node --test tests/' } }, null, 2));
+writeFileSync(join(repo, 'package.json'), JSON.stringify({ name: 'demo-shop', private: true, type: 'module', scripts: { test: 'node --test' } }, null, 2));
 writeFileSync(join(repo, 'src', 'orders.js'), 'export function page(list, n, size = 10) {\n  return list.slice(n * size, (n + 1) * size);\n}\n');
 writeFileSync(
   join(repo, 'tests', 'orders.test.js'),

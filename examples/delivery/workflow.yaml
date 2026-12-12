@@ -90,6 +90,7 @@ workflows:
 stages:
   # ---------------------------------------------------------------- spec
   - id: spec
+    title: Write spec
     phase: Spec
     steps:
       - id: write_spec
@@ -99,6 +100,7 @@ stages:
         outcomes: [pass, question, scope_grew]
     on: { question: owner, scope_grew: { to: '@start', reset_visits: true } }
   - id: spec_verify
+    title: Verify spec
     extends: verifier_stage
     phase: Spec
     steps:
@@ -116,6 +118,7 @@ stages:
 
   # ---------------------------------------------------------------- plan
   - id: plan
+    title: Write plan
     phase: Plan
     steps:
       - id: write_plan
@@ -126,6 +129,7 @@ stages:
         outcomes: [pass, question, scope_grew]
     on: { question: owner, scope_grew: { to: '@start', reset_visits: true } }
   - id: plan_verify
+    title: Verify plan
     extends: verifier_stage
     phase: Plan
     steps:
@@ -147,6 +151,7 @@ stages:
         outcomes: [pass, question, scope_grew]
     on: { question: owner, scope_grew: { to: '@start', reset_visits: true } }
   - id: spec_plan_verify
+    title: Verify spec and plan
     extends: verifier_stage
     phase: Spec+Plan
     steps:
@@ -169,6 +174,7 @@ stages:
 
   # ---------------------------------------------------------------- build
   - id: build
+    title: Build
     phase: Build
     max_visits: 6
     on_exhausted: owner
@@ -193,6 +199,7 @@ stages:
         - { to: owner }
       scope_grew: { to: '@start', reset_visits: true }
   - id: verify
+    title: Verify build
     extends: verifier_stage
     phase: Build
     steps:
@@ -219,6 +226,7 @@ stages:
       rework: { to: build, carry: { feedback: G3.comment } }
       owner: owner
   - id: merge
+    title: Merge
     phase: Merge
     steps:
       - id: merged
@@ -232,6 +240,7 @@ stages:
       comments: { to: build, carry: { comments: item.mr_comments } }
       closed: owner
   - id: staging
+    title: Staging watch
     phase: Staging
     steps:
       - { id: mark_done, actor: tracker, args: [set, Done] }
@@ -241,6 +250,7 @@ stages:
 
   # ---------------------------------------------------------------- off the line
   - id: fix
+    title: Fix staging
     phase: Fix
     progress: hide
     max_visits: 1

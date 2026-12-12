@@ -49,7 +49,7 @@ stages:
     const c = run(home, 'create', '--line', 'a2 PBE-65 orders paging');
     assert.equal(c.status, 0, c.stderr);
     assert.match(c.stdout, /^WI-1 orders paging \(PBE-65\) → main\/build/);
-    await until(() => /approve G3/.test(run(home, 'items').stdout), 10_000, 'approval');
+    await until(() => /waits for your approval/.test(run(home, 'items').stdout), 10_000, 'approval');
     const items = run(home, '--json', 'items', '--section', 'your_move');
     assert.equal(JSON.parse(items.stdout)[0].key, 'WI-1');
     assert.equal(run(home, 'approve', 'WI-1').status, 0);

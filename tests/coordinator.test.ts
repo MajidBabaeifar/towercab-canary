@@ -31,9 +31,10 @@ test('coordinator: informs are debounced and sent when idle', async () => {
     // the person's line is unfinished: the inform waits in the queue
     await new Promise((r) => setTimeout(r, 2500));
     assert.equal(b.hub.pending.has(sid), true);
-    assert.doesNotMatch(log(), /noted: .*gate_opened/);
+    assert.doesNotMatch(log(), /noted: .*is open/);
+    assert.doesNotMatch(log(), /\{"decision"/, 'informs are sentences, not JSON');
     b.hub.personInput(sid, '\r');
-    await until(() => /noted: \[wf\] WI-\d+ gate_opened/.test(log()), 8000, 'inform delivery');
+    await until(() => /noted: \[wf\] WI-\d+ inform: a is open and waits for the owner \(approve \| rework\)/.test(log()), 8000, 'inform delivery');
     assert.equal(b.hub.pending.has(sid), false);
     assert.match(log(), /noted: hello\r/);
   } finally {
@@ -144,4 +145,14 @@ test('owner word: other actions need a quote or become a proposal', async () => 
   } finally {
     await b.close();
   }
+});
+
+test('sessions: a waiting Claude prompt is detected even without spaces', async () => {
+  const { waitsForPerson } = await import('../src/engine/ops.ts');
+  const { CLAUDE_PROMPT_PATTERNS } = await import('../src/adapters.ts');
+  // Claude Code draws words with cursor moves, so the raw stream has no spaces between them
+  const screen = '\x1b[1mQuick\x1b[1Csafety\x1b[1Ccheck:\x1b[0mIsthisaprojectyoucreatedoroneyoutrust?\r\n❯ No, exit';
+  assert.equal(waitsForPerson(screen, CLAUDE_PROMPT_PATTERNS), true);
+  assert.equal(waitsForPerson('Running tests… 12 passed', CLAUDE_PROMPT_PATTERNS), false);
+  assert.equal(waitsForPerson('Do you want to proceed?', []), false);
 });
