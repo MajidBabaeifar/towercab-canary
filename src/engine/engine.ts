@@ -20,8 +20,8 @@ const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as 
 };
 
 /**
- * When wf itself runs inside a Claude Code session (CLAUDECODE is set), that session's own variables
- * (session ids, sockets, child markers) must not reach wf's agents. Kept: the config dir and the
+ * When tc itself runs inside a Claude Code session (CLAUDECODE is set), that session's own variables
+ * (session ids, sockets, child markers) must not reach tc's agents. Kept: the config dir and the
  * provider choices a person sets (CLAUDE_CODE_USE_*).
  */
 export function dropParentClaudeEnv(env: Record<string, string>): Record<string, string> {
@@ -647,23 +647,23 @@ export class Engine extends EventEmitter {
     return {
       ...env,
       ...(opts.push ? {} : noPushEnv(this.runDir)),
-      WF_HOME: this.home,
-      WF_URL: this.url(),
-      WF_TOKEN: this.token,
-      WF_SESSION: sessionId,
-      WF_MODE: this.mode,
-      WF_TIME_SCALE: String(this.clock.scale),
+      TC_HOME: this.home,
+      TC_URL: this.url(),
+      TC_TOKEN: this.token,
+      TC_SESSION: sessionId,
+      TC_MODE: this.mode,
+      TC_TIME_SCALE: String(this.clock.scale),
       ...(item
         ? {
-            WF_ITEM: `WI-${item.id}`,
-            WF_ITEM_KEY: item.key ?? '',
-            WF_STAGE: item.stage,
-            WF_WORKSPACE: item.workspace ?? '',
-            WF_BRANCH: item.branch ?? '',
-            WF_BASE_BRANCH: item.base_branch,
-            WF_REPO: item.repo ?? '',
-            WF_ITEM_FIELDS: JSON.stringify({ ...item.fields, labels: item.labels, title: item.title, key: item.key, autonomy: item.autonomy, route: item.route }),
-            WF_CARRIED: JSON.stringify(item.carried),
+            TC_ITEM: `WI-${item.id}`,
+            TC_ITEM_KEY: item.key ?? '',
+            TC_STAGE: item.stage,
+            TC_WORKSPACE: item.workspace ?? '',
+            TC_BRANCH: item.branch ?? '',
+            TC_BASE_BRANCH: item.base_branch,
+            TC_REPO: item.repo ?? '',
+            TC_ITEM_FIELDS: JSON.stringify({ ...item.fields, labels: item.labels, title: item.title, key: item.key, autonomy: item.autonomy, route: item.route }),
+            TC_CARRIED: JSON.stringify(item.carried),
           }
         : {}),
     };
@@ -671,7 +671,7 @@ export class Engine extends EventEmitter {
 
   spawnSession(row: Omit<SessionRow, 'started_at' | 'ended_at' | 'last_output_at' | 'last_input_at' | 'exit_code' | 'log'>, argv: string[], cwd: string, env: Record<string, string>, append = false) {
     if (this.stopping) throw new Aborted();
-    // SAF-4: Claude Code starts without its folder-trust prompt in folders wf created
+    // SAF-4: Claude Code starts without its folder-trust prompt in folders tc created
     if (row.adapter === 'claude' && this.global().security.pretrust_workspaces && ownedByWf(this.home, cwd)) {
       try {
         trustFolder(cwd);
@@ -695,14 +695,14 @@ export class Engine extends EventEmitter {
 
   expand(s: string, item: Item | null): string {
     const vars: Record<string, string> = {
-      WF_HOME: this.home,
-      WF_ITEM: item ? `WI-${item.id}` : '',
-      WF_WORKSPACE: item?.workspace ?? '',
-      WF_STAGE: item?.stage ?? '',
-      WF_BRANCH: item?.branch ?? '',
-      WF_MODE: this.mode,
+      TC_HOME: this.home,
+      TC_ITEM: item ? `WI-${item.id}` : '',
+      TC_WORKSPACE: item?.workspace ?? '',
+      TC_STAGE: item?.stage ?? '',
+      TC_BRANCH: item?.branch ?? '',
+      TC_MODE: this.mode,
     };
-    return s.replace(/\$\{(WF_\w+)\}/g, (m, k: string) => vars[k] ?? m);
+    return s.replace(/\$\{(TC_\w+)\}/g, (m, k: string) => vars[k] ?? m);
   }
 
   argvOf(cmd: string[] | string, item: Item | null, extra: string[] = []): string[] {
@@ -753,7 +753,7 @@ export class Engine extends EventEmitter {
     const outFile = join(this.runDir, 'outputs', `${run.id}${sub ? `-${sub}` : ''}.json`);
     mkdirSync(join(this.runDir, 'outputs'), { recursive: true });
     rmSync(outFile, { force: true });
-    const env = { ...this.baseEnv(item, '', false, { push: actor.push }), ...actor.env, WF_STEP: step.id, WF_OUTPUT: outFile, WF_INPUTS: JSON.stringify(this.inputs(item, step)) };
+    const env = { ...this.baseEnv(item, '', false, { push: actor.push }), ...actor.env, TC_STEP: step.id, TC_OUTPUT: outFile, TC_INPUTS: JSON.stringify(this.inputs(item, step)) };
     const r = await this.runCommand(
       item,
       'script',
@@ -770,7 +770,7 @@ export class Engine extends EventEmitter {
       try {
         outputs = JSON.parse(readFileSync(outFile, 'utf8')) as Record<string, unknown>;
       } catch (e) {
-        return { ok: false, error: `bad $WF_OUTPUT JSON: ${(e as Error).message}` };
+        return { ok: false, error: `bad $TC_OUTPUT JSON: ${(e as Error).message}` };
       }
     }
     const outcome = typeof outputs.outcome === 'string' ? outputs.outcome : undefined;
@@ -828,9 +828,9 @@ export class Engine extends EventEmitter {
     return [
       body.trim(),
       '',
-      `--- wf ---`,
+      `--- tc ---`,
       `Item ${item.name} (WI-${item.id}), stage ${stage.id}, step ${step.id}. Workspace: ${item.workspace ?? '(none)'}.`,
-      `Read the full context with the wf_context tool. When finished, call wf_submit` +
+      `Read the full context with the tc_context tool. When finished, call tc_submit` +
         (outs.length ? ` with outputs ${outs.join(', ')}` : '') +
         (step.outcomes ? ` and an outcome (${step.outcomes.join(' | ')})` : '') +
         '. Never push, fetch or call remote services.',
@@ -862,7 +862,7 @@ export class Engine extends EventEmitter {
         prompt: this.agentPrompt(item, stage, step),
         resume: resumeId,
         home: this.home,
-        env: { ...this.baseEnv(item, sid, true, { push: actor.push, keep: actor.keep_env }), WF_STEP: step.id },
+        env: { ...this.baseEnv(item, sid, true, { push: actor.push, keep: actor.keep_env }), TC_STEP: step.id },
         disallowed: g.security.agent_disallowed_commands,
         mockFile: actor.mock,
         role: 'step',
@@ -890,7 +890,7 @@ export class Engine extends EventEmitter {
             finish({ ok: false, error: `invalid outputs after ${g.defaults.output_nudges} nudges: ${errs.join('; ')}` });
             return { ok: false, message: `invalid outputs; the step failed: ${errs.join('; ')}` };
           }
-          return { ok: false, message: `invalid outputs, fix them and call wf_submit again: ${errs.join('; ')}` };
+          return { ok: false, message: `invalid outputs, fix them and call tc_submit again: ${errs.join('; ')}` };
         }
         if (step.session?.talk === 'required' && !this.store.session(sid)?.last_input_at)
           return { ok: false, message: 'a person must talk to you before you can finish: ask them and wait for their answer' };

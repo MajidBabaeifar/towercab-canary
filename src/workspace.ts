@@ -1,4 +1,4 @@
-// Workspaces (ENG-7, ENG-8) and the push block (SAF-2). wf never clones, fetches, commits or pushes.
+// Workspaces (ENG-7, ENG-8) and the push block (SAF-2). tc never clones, fetches, commits or pushes.
 
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -28,7 +28,7 @@ export function ensureNoPushHooks(runDir: string): string {
   const dir = join(runDir, 'git-hooks');
   mkdirSync(dir, { recursive: true });
   const hook = join(dir, 'pre-push');
-  writeFileSync(hook, '#!/bin/sh\necho "wf: pushing is blocked in wf workspaces" >&2\nexit 1\n');
+  writeFileSync(hook, '#!/bin/sh\necho "tc: pushing is blocked in tc workspaces" >&2\nexit 1\n');
   chmodSync(hook, 0o755);
   return dir;
 }

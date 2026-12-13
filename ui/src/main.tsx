@@ -1,4 +1,4 @@
-// The wf page (UI-1..UI-9): items by section on the left; on the right the item's identity, a
+// The tc page (UI-1..UI-9): items by section on the left; on the right the item's identity, a
 // decision card when it is your move, session tabs (Outputs, the coordinator's real terminal, step
 // agents and scripts) and the chosen view.
 
@@ -271,7 +271,7 @@ function Term({ session, view }: { session: string; view?: SessionView }) {
         <div class="overlay bad">
           <G s="crashed" />
           <span>
-            {v.name} exited{v.exit_code !== null ? ` with code ${v.exit_code}` : ''}. wf restarts a crashed coordinator up to 3 times.
+            {v.name} exited{v.exit_code !== null ? ` with code ${v.exit_code}` : ''}. tc restarts a crashed coordinator up to 3 times.
           </span>
           <span class="spacer" />
           {host && <button onClick={wake}>Restart</button>}
@@ -630,7 +630,7 @@ function App() {
   const [state, setState] = useState<State | null>(null);
   const [route, setRoute] = useState(parseHash());
   const [detail, setDetail] = useState<Detail | null>(null);
-  const [width, setWidth] = useState(Number(localStorage.getItem('wf.sidebar') ?? 360));
+  const [width, setWidth] = useState(Number(localStorage.getItem('tc.sidebar') ?? 360));
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ done: true });
   const [line, setLine] = useState('');
   const [createErr, setCreateErr] = useState('');
@@ -665,7 +665,7 @@ function App() {
   }, [load]);
 
   useEffect(() => {
-    document.title = state?.your_move ? `(${state.your_move}) wf` : 'wf';
+    document.title = state?.your_move ? `(${state.your_move}) tc` : 'tc';
   }, [state?.your_move]);
 
   // a system notification when an item newly needs you (UI-10)
@@ -742,7 +742,7 @@ function App() {
     const up = () => {
       removeEventListener('mousemove', move);
       removeEventListener('mouseup', up);
-      localStorage.setItem('wf.sidebar', String(w));
+      localStorage.setItem('tc.sidebar', String(w));
     };
     addEventListener('mousemove', move);
     addEventListener('mouseup', up);
@@ -765,7 +765,7 @@ function App() {
     <div class="app">
       <div class="body">
         <div class="sidebar" style={{ width: `${width}px` }}>
-          {state?.invalid && <div class="banner">Workflow invalid; still running the last valid version. Fix it, then wf reload:{'\n'}{state.invalid.slice(0, 6).join('\n')}</div>}
+          {state?.invalid && <div class="banner">Workflow invalid; still running the last valid version. Fix it, then tc reload:{'\n'}{state.invalid.slice(0, 6).join('\n')}</div>}
           <div class="list">
             <div class="flow-row">{state?.workflow ? `${state.workflow.name} · v${state.workflow.version}` : 'no workflow loaded'}</div>
             {state?.sections.map((s) => (

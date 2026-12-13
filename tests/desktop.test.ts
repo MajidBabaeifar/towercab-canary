@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { isExternalLink, isOwnUrl } from '../desktop/guard.mjs';
 
-test("desktop: the window keeps to wf's own address", () => {
+test("desktop: the window keeps to tc's own address", () => {
   const base = 'http://127.0.0.1:7420/?token=t';
   assert.equal(isOwnUrl(base, 'http://127.0.0.1:7420/#/WI-3/outputs'), true);
   assert.equal(isOwnUrl(base, 'http://127.0.0.1:7421/'), false);

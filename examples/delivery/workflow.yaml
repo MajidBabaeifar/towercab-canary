@@ -31,13 +31,13 @@ actors:
   builder: { adapter: claude, model: opus, permissions: edit, per_level: { a4: { permissions: auto } } }
   verifier: { adapter: claude, model: sonnet, permissions: read_only }
   helper: { adapter: claude, model: sonnet, permissions: read_only }
-  checks: { run: [node, "${WF_HOME}/scripts/run-checks.mjs"], idempotent: true, timeout: PT20M }
-  test_guard: { run: [node, "${WF_HOME}/scripts/test-guard.mjs"], idempotent: true }
-  mr: { run: [node, "${WF_HOME}/scripts/mr.mjs"] }
-  tracker: { run: [node, "${WF_HOME}/scripts/tracker.mjs"], idempotent: true }
-  pipeline: { run: [node, "${WF_HOME}/scripts/pipeline.mjs"], idempotent: true }
-  staging: { run: [node, "${WF_HOME}/scripts/staging.mjs"], idempotent: true }
-  rebranch: { run: [node, "${WF_HOME}/scripts/rebranch.mjs"] }
+  checks: { run: [node, "${TC_HOME}/scripts/run-checks.mjs"], idempotent: true, timeout: PT20M }
+  test_guard: { run: [node, "${TC_HOME}/scripts/test-guard.mjs"], idempotent: true }
+  mr: { run: [node, "${TC_HOME}/scripts/mr.mjs"] }
+  tracker: { run: [node, "${TC_HOME}/scripts/tracker.mjs"], idempotent: true }
+  pipeline: { run: [node, "${TC_HOME}/scripts/pipeline.mjs"], idempotent: true }
+  staging: { run: [node, "${TC_HOME}/scripts/staging.mjs"], idempotent: true }
+  rebranch: { run: [node, "${TC_HOME}/scripts/rebranch.mjs"] }
   owner: { human: true, description: The owner decides where the item goes next. }
 
 autonomy:
@@ -186,9 +186,9 @@ stages:
         output: { report: schemas/report.json }
         outcomes: [pass, question, plan_wrong, scope_grew]
     gate:
-      - check: [node, "${WF_HOME}/scripts/run-checks.mjs"]
+      - check: [node, "${TC_HOME}/scripts/run-checks.mjs"]
         else: rework
-      - check: [node, "${WF_HOME}/scripts/test-guard.mjs"]
+      - check: [node, "${TC_HOME}/scripts/test-guard.mjs"]
         else: rework
     on:
       rework: build
@@ -217,7 +217,7 @@ stages:
       - { id: mark_review, actor: tracker, args: [set, In Review] }
       - { id: open_mr, actor: mr, args: [open] }
       - id: pipeline
-        wait: { until: [node, "${WF_HOME}/scripts/pipeline.mjs", status], every: PT30S, outcomes: [pass, red], timeout: { after: PT2H, outcome: red } }
+        wait: { until: [node, "${TC_HOME}/scripts/pipeline.mjs", status], every: PT30S, outcomes: [pass, red], timeout: { after: PT2H, outcome: red } }
     gate:
       - when: "autonomy < 'a4' || visits('verify') > 1"
         approval: { id: G3, prompt: prompts/approval.md, choices: [approve, rework, owner], map: { approve: pass, rework: rework, owner: owner }, comment: { required_if: [rework] } }
@@ -231,7 +231,7 @@ stages:
     steps:
       - id: merged
         wait:
-          until: [node, "${WF_HOME}/scripts/mr.mjs", status]
+          until: [node, "${TC_HOME}/scripts/mr.mjs", status]
           every: PT1M
           outcomes: [pass, comments, closed]
           person_outcomes: [pass, closed]
@@ -245,7 +245,7 @@ stages:
     steps:
       - { id: mark_done, actor: tracker, args: [set, Done] }
       - id: watch
-        wait: { until: [node, "${WF_HOME}/scripts/staging.mjs", status], every: PT1M, outcomes: [pass, failed], timeout: { after: P1D, outcome: stale } }
+        wait: { until: [node, "${TC_HOME}/scripts/staging.mjs", status], every: PT1M, outcomes: [pass, failed], timeout: { after: P1D, outcome: stale } }
     on: { failed: fix, stale: owner }
 
   # ---------------------------------------------------------------- off the line

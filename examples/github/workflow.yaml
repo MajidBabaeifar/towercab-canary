@@ -1,4 +1,4 @@
-# GitHub example: build, review, then a pull request that wf takes to merged. The `shipper` actor
+# GitHub example: build, review, then a pull request that tc takes to merged. The `shipper` actor
 # has `push: true` (SAF-5): it pushes the item's branch, opens the PR and merges it with gh. CI is
 # followed by a wait step; the autonomy level decides whether the merge waits for the owner.
 #
@@ -75,7 +75,7 @@ stages:
     on_exhausted: owner
     steps:
       - id: checks
-        wait: { until: [node, "${WF_HOME}/scripts/ci.mjs"], every: PT30S, outcomes: [pass, red], timeout: { after: PT1H, outcome: red } }
+        wait: { until: [node, "${TC_HOME}/scripts/ci.mjs"], every: PT30S, outcomes: [pass, red], timeout: { after: PT1H, outcome: red } }
     on: { red: { to: build, carry: { ci: checks.outcome } } }
   - id: merge_gate
     title: Approve the merge

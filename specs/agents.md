@@ -23,7 +23,7 @@ Every agent and script runs in its own terminal that a person can attach to and 
 
 An adapter says how an agent CLI is started.
 
-- `claude`: Claude Code with wf's MCP tools (pre-allowed: `permissions.allow: [mcp__wf]`, since the
+- `claude`: Claude Code with tc's MCP tools (pre-allowed: `permissions.allow: [mcp__tc]`, since the
   tools enforce AGT-8 themselves) and `--permission-mode` from `permissions`
   (read_only → `default` with Edit, Write and NotebookEdit denied, edit → `acceptEdits`,
   auto → `bypassPermissions`). `shell`: any CLI from an
@@ -39,7 +39,7 @@ An adapter says how an agent CLI is started.
 
 Each item has one long-lived coordinator session that hears about important events.
 
-- Events in `inform` are written as plain sentences, one line per item (`[wf] WI-2 order export as
+- Events in `inform` are written as plain sentences, one line per item (`[tc] WI-2 order export as
   CSV: G1 spec approval is open and waits for the owner (approve | rework | owner) · review_spec gave
   verdict pass`), never JSON. They are queued and typed in as one batch after `debounce`, once the coordinator
   has been quiet for 1.5 s, nobody typed in `person_quiet`, and the person has no unsent line in
@@ -66,17 +66,17 @@ A step agent's question goes to the coordinator first, and to the person only if
 
 The coordinator can start a few read-only helpers, and edits only when no builder is writing.
 
-- `wf_spawn` (or a message to an ended child) starts a read-only helper; at most 2 per item.
+- `tc_spawn` (or a message to an ended child) starts a read-only helper; at most 2 per item.
   `edits: never` denies coordinator edits; `while_no_writer` allows them while no edit-permission
   step runs.
 - Verified by: `coordinator: at most two helpers`, `coordinator: writer lock`
 
 ### AGT-7 · Tools
 
-Agents talk to wf through MCP tools served by `wf mcp`.
+Agents talk to tc through MCP tools served by `tc mcp`.
 
-- Step agents: `wf_context`, `wf_submit`, `wf_message`, local git. Coordinator: `wf_item`, `wf_op`,
-  `wf_ask`, `wf_propose`, `wf_spawn`. The global agent and its tools are removed.
+- Step agents: `tc_context`, `tc_submit`, `tc_message`, local git. Coordinator: `tc_item`, `tc_op`,
+  `tc_ask`, `tc_propose`, `tc_spawn`. The global agent and its tools are removed.
 - Verified by: `mcp: tools listed by role`
 
 ### AGT-8 · The owner's word

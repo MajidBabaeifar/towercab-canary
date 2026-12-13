@@ -1,6 +1,6 @@
-// UI-10: the desktop window shows only wf's own local address; anything else opens outside.
+// UI-10: the desktop window shows only tc's own local address; anything else opens outside.
 
-/** True when `url` is on the same origin as wf's own address `base`. */
+/** True when `url` is on the same origin as tc's own address `base`. */
 export function isOwnUrl(base, url) {
   try {
     const a = new URL(base);

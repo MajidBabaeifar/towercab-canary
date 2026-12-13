@@ -33,12 +33,12 @@ test('security: claude sessions start in pre-trusted workspaces', async () => {
   const { join } = await import('node:path');
   const { ownedByWf, trustFolder } = await import('../src/claude-trust.ts');
   const { boot, until } = await import('./helpers.ts');
-  const cfgDir = mkdtempSync(join(tmpdir(), 'wf-claude-cfg-'));
+  const cfgDir = mkdtempSync(join(tmpdir(), 'tc-claude-cfg-'));
   const file = join(cfgDir, '.claude.json');
   writeFileSync(file, JSON.stringify({ theme: 'dark', projects: { '/elsewhere': { hasTrustDialogAccepted: false, lastCost: 1 } } }));
   const prev = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = cfgDir;
-  // a stand-in for the claude CLI: `sh -c "sleep 30"` ignores the flags wf adds
+  // a stand-in for the claude CLI: `sh -c "sleep 30"` ignores the flags tc adds
   const home = tmpHome(
     wf(`actors:
   agent: { adapter: claude, command: [sh, -c, "sleep 30"] }
@@ -83,7 +83,7 @@ const sessionRow = (push: boolean) => ({ id: 's', item_id: 1, role: 'step', name
 
 /** a repo with a bare remote; returns whether `git push` with this env reached it */
 function pushes(env: Record<string, string>): boolean {
-  const root = mkdtempSync(join(tmpdir(), 'wf-push-'));
+  const root = mkdtempSync(join(tmpdir(), 'tc-push-'));
   const remote = join(root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   const repo = gitRepo(join(root, 'repo'));

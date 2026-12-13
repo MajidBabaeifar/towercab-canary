@@ -1,4 +1,4 @@
-// SQLite state under <home>/run/wf.db (ENG-13).
+// SQLite state under <home>/run/tc.db (ENG-13).
 
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';

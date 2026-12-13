@@ -37,7 +37,7 @@ test('engine: second open item for a source ref is refused', async () => {
 
 test('engine: steps run in order then the gate', async () => {
   const home = tmpHome(
-    wf(`${ACTORS}  s1: { run: "echo one >> $WF_HOME/order" }\n  s2: { run: "echo two >> $WF_HOME/order" }\nstages:\n  - id: a\n    steps: [{ id: x, actor: s1 }, { id: y, actor: s2 }]\n    gate: [{ check: "grep -q two $WF_HOME/order && echo gate >> $WF_HOME/order" }]\n`),
+    wf(`${ACTORS}  s1: { run: "echo one >> $TC_HOME/order" }\n  s2: { run: "echo two >> $TC_HOME/order" }\nstages:\n  - id: a\n    steps: [{ id: x, actor: s1 }, { id: y, actor: s2 }]\n    gate: [{ check: "grep -q two $TC_HOME/order && echo gate >> $TC_HOME/order" }]\n`),
   );
   const b = await boot(home);
   try {
@@ -85,7 +85,7 @@ test('engine: allow_failure continues', async () => {
 });
 
 test('engine: unhandled outcome blocks with a reason', async () => {
-  const b = await boot(tmpHome(wf(`${ACTORS}  s: { run: "echo '{\\"outcome\\":\\"weird\\"}' > $WF_OUTPUT" }\nstages: [{ id: a, steps: [{ id: x, actor: s, outcomes: [pass, weird] }] }]\n`)));
+  const b = await boot(tmpHome(wf(`${ACTORS}  s: { run: "echo '{\\"outcome\\":\\"weird\\"}' > $TC_OUTPUT" }\nstages: [{ id: a, steps: [{ id: x, actor: s, outcomes: [pass, weird] }] }]\n`)));
   try {
     const it = b.e.create({ title: 'odd' });
     await until(() => b.e.mustItem(it.id).status === 'blocked');
@@ -353,7 +353,7 @@ test('engine: cancel stops the item', async () => {
 });
 
 test('engine: wait polls until an outcome', async () => {
-  const home = tmpHome(wf(`${ACTORS}stages:\n  - id: a\n    steps: [{ id: w, wait: { until: "cat $WF_HOME/flag 2>/dev/null || echo not-yet", every: PT10S, outcomes: [go, stop] } }]\n    on: { go: done, stop: dropped }\n`));
+  const home = tmpHome(wf(`${ACTORS}stages:\n  - id: a\n    steps: [{ id: w, wait: { until: "cat $TC_HOME/flag 2>/dev/null || echo not-yet", every: PT10S, outcomes: [go, stop] } }]\n    on: { go: done, stop: dropped }\n`));
   const b = await boot(home);
   try {
     const it = b.e.create({ title: 'wait' });
@@ -401,7 +401,7 @@ test('engine: item keeps its pinned flow after reload', async () => {
 test('engine: restart reruns idempotent scripts and blocks unsafe ones', async () => {
   const home = tmpHome(
     wf(
-      `${ACTORS}  idem: { run: "echo run >> $WF_HOME/idem; sleep 0.4", idempotent: true }\n  unsafe: { run: "echo run >> $WF_HOME/unsafe; sleep 30" }\nworkflows:\n  - { id: i, when: "'idem' in item.labels", stages: [a] }\n  - { id: u, stages: [b] }\nstages:\n  - { id: a, steps: [{ id: x, actor: idem }] }\n  - { id: b, steps: [{ id: x, actor: unsafe }] }\n`,
+      `${ACTORS}  idem: { run: "echo run >> $TC_HOME/idem; sleep 0.4", idempotent: true }\n  unsafe: { run: "echo run >> $TC_HOME/unsafe; sleep 30" }\nworkflows:\n  - { id: i, when: "'idem' in item.labels", stages: [a] }\n  - { id: u, stages: [b] }\nstages:\n  - { id: a, steps: [{ id: x, actor: idem }] }\n  - { id: b, steps: [{ id: x, actor: unsafe }] }\n`,
     ),
   );
   let b = await boot(home);

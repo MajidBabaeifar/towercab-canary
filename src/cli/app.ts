@@ -1,4 +1,4 @@
-// `wf app` (UI-10): open the desktop window on the running server's page.
+// `tc app` (UI-10): open the desktop window on the running server's page.
 
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -15,7 +15,7 @@ export async function launchApp(url: string): Promise<void> {
   } catch {
     throw new Error(`the desktop app needs the optional dependency electron (npm install electron); or open ${url} in a browser`);
   }
-  const child = spawn(electron, [join(ROOT, 'desktop', 'main.mjs'), `--wf-url=${url}`], { detached: true, stdio: 'ignore', env: withoutRunAsNode() });
+  const child = spawn(electron, [join(ROOT, 'desktop', 'main.mjs'), `--tc-url=${url}`], { detached: true, stdio: 'ignore', env: withoutRunAsNode() });
   child.unref();
 }
 

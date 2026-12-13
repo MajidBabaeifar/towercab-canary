@@ -5,7 +5,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import xterm from '@xterm/headless';
-import { NODE_ARGS, WF_MAIN } from '../adapters.ts';
+import { NODE_ARGS, TC_MAIN } from '../adapters.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -32,14 +32,14 @@ export async function runningServer(home: string): Promise<ServerInfo | null> {
   }
 }
 
-/** `wf start`: run `wf serve` in the background and return once it answers. */
+/** `tc start`: run `tc serve` in the background and return once it answers. */
 export async function startServer(home: string, serveArgs: string[], timeoutMs = 20_000): Promise<ServerInfo & { started: boolean }> {
   const running = await runningServer(home);
   if (running) return { ...running, started: false };
   mkdirSync(join(home, 'run'), { recursive: true });
   const logFile = join(home, 'run', 'server.log');
   const fd = openSync(logFile, 'a');
-  const child = spawn(process.execPath, [...process.execArgv, ...NODE_ARGS, WF_MAIN, '--home', home, 'serve', ...serveArgs], {
+  const child = spawn(process.execPath, [...process.execArgv, ...NODE_ARGS, TC_MAIN, '--home', home, 'serve', ...serveArgs], {
     detached: true,
     stdio: ['ignore', fd, fd],
     env: process.env,
@@ -62,7 +62,7 @@ export async function startServer(home: string, serveArgs: string[], timeoutMs =
   }
 }
 
-/** `wf stop`: stop the background server and wait until it is gone. */
+/** `tc stop`: stop the background server and wait until it is gone. */
 export async function stopServer(home: string, timeoutMs = 20_000): Promise<boolean> {
   const s = await runningServer(home);
   if (!s) return false;
@@ -91,7 +91,7 @@ export function matches(r: Row, what: WaitFor): boolean {
   return r.section === 'done';
 }
 
-/** `wf screen`: what a terminal shows now, from its replay log, as plain text. */
+/** `tc screen`: what a terminal shows now, from its replay log, as plain text. */
 export async function screenText(data: string, cols: number, rows: number, lines?: number): Promise<string> {
   const term = new xterm.Terminal({ cols, rows, scrollback: 0, allowProposedApi: true });
   await new Promise<void>((r) => term.write(data, r));
@@ -103,34 +103,34 @@ export async function screenText(data: string, cols: number, rows: number, lines
   return (lines ? out.slice(-lines) : out).join('\n');
 }
 
-export const GUIDE = `# Driving wf from the command line
+export const GUIDE = `# Driving tc from the command line
 
-wf runs work items through a flow defined in \`<home>/workflow.yaml\`. Each item moves through
+tc runs work items through a flow defined in \`<home>/workflow.yaml\`. Each item moves through
 stages; agents and scripts run its steps in terminal sessions, and some stages wait for a person
-(approvals, questions, "where next?"). Use the \`wf\` command; add \`--home <dir>\` when you are not in
-the wf home, and \`--json\` for machine-readable output.
+(approvals, questions, "where next?"). Use the \`tc\` command; add \`--home <dir>\` when you are not in
+the tc home, and \`--json\` for machine-readable output.
 
 ## Seeing what is going on
 
-- \`wf start\` starts the server in the background if none runs (\`wf stop\` stops it).
-- \`wf items\` lists every item with its section (your_move, agent_working, waiting, done), stage and
-  reason. \`wf items --section your_move\` shows only what waits for the person.
-- \`wf show WI-3\` shows one item: route, stage, steps, open decisions and sessions.
-- \`wf screen WI-3\` prints what the coordinator's terminal shows now; \`--child <step>\` picks a step
+- \`tc start\` starts the server in the background if none runs (\`tc stop\` stops it).
+- \`tc items\` lists every item with its section (your_move, agent_working, waiting, done), stage and
+  reason. \`tc items --section your_move\` shows only what waits for the person.
+- \`tc show WI-3\` shows one item: route, stage, steps, open decisions and sessions.
+- \`tc screen WI-3\` prints what the coordinator's terminal shows now; \`--child <step>\` picks a step
   agent, \`--lines 40\` keeps the last lines.
-- \`wf log WI-3\` prints the item's events; \`wf diff WI-3 --stat\` shows its changes.
-- \`wf wait [WI-3] --for your_move|done|blocked --timeout PT30M\` blocks until an item gets there
+- \`tc log WI-3\` prints the item's events; \`tc diff WI-3 --stat\` shows its changes.
+- \`tc wait [WI-3] --for your_move|done|blocked --timeout PT30M\` blocks until an item gets there
   (exit 4 on timeout).
 
 ## Acting
 
-- \`wf create --line "a2 KEY title"\` creates an item (level, optional key, title).
-- \`wf approve WI-3\`, \`wf reject WI-3 --comment "why"\`, \`wf decide WI-3 <choice> [--comment c]\`,
-  \`wf done WI-3\` settle the item's open decision.
-- \`wf send WI-3 "text"\` types a line into the coordinator (\`--child <step>\` for a step agent).
-- \`wf op WI-3 <action> [args] --reason r\`: resume, goto <stage>, rerun <step>, set_autonomy <level>,
+- \`tc create --line "a2 KEY title"\` creates an item (level, optional key, title).
+- \`tc approve WI-3\`, \`tc reject WI-3 --comment "why"\`, \`tc decide WI-3 <choice> [--comment c]\`,
+  \`tc done WI-3\` settle the item's open decision.
+- \`tc send WI-3 "text"\` types a line into the coordinator (\`--child <step>\` for a step agent).
+- \`tc op WI-3 <action> [args] --reason r\`: resume, goto <stage>, rerun <step>, set_autonomy <level>,
   escalate, note, cancel, standing_order <stage> <choice>, and more.
-- \`wf validate\` checks the workflow file; \`wf reload\` loads it into the running server.
+- \`tc validate\` checks the workflow file; \`tc reload\` loads it into the running server.
 
 ## Rules
 
@@ -142,16 +142,16 @@ the wf home, and \`--json\` for machine-readable output.
 
 export function skillText(): string {
   return `---
-name: wf
-description: See and steer the wf workflow server from the command line: list work items, what waits for the person, read agent terminals, approve or reject, send messages to coordinators. Use when the user asks about wf, its items, or wants to act on them.
+name: tc
+description: See and steer the tc workflow server from the command line: list work items, what waits for the person, read agent terminals, approve or reject, send messages to coordinators. Use when the user asks about tc, its items, or wants to act on them.
 ---
 
 ${GUIDE}`;
 }
 
-/** `wf skill install`: write the guide as a Claude Code skill. */
+/** `tc skill install`: write the guide as a Claude Code skill. */
 export function installSkill(dir = join(homedir(), '.claude', 'skills')): string {
-  const file = join(dir, 'wf', 'SKILL.md');
+  const file = join(dir, 'tc', 'SKILL.md');
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, skillText());
   return file;

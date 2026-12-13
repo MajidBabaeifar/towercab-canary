@@ -16,7 +16,7 @@ export const VERDICT_SCHEMA = JSON.stringify({ type: 'object', required: ['verdi
 
 /** A temp home with workflow.yaml and extra files. */
 export function tmpHome(yaml: string, files: Record<string, string> = {}): string {
-  const home = mkdtempSync(join(tmpdir(), 'wf-test-'));
+  const home = mkdtempSync(join(tmpdir(), 'tc-test-'));
   writeFileSync(join(home, 'workflow.yaml'), yaml);
   const all = { 'prompts/p.md': 'Do the thing for {{item.title}}.', 'schemas/report.json': REPORT_SCHEMA, 'schemas/verdict.json': VERDICT_SCHEMA, ...files };
   for (const [p, c] of Object.entries(all)) {
@@ -59,7 +59,7 @@ export interface Booted {
 }
 
 export async function boot(home: string, o: { scale?: number; mock?: boolean; hub?: boolean } = {}): Promise<Booted> {
-  const store = new Store(join(home, 'run', 'wf.db'));
+  const store = new Store(join(home, 'run', 'tc.db'));
   const e = new Engine({ home, store, clock: new Clock(o.scale ?? 1000), sessions: new Sessions(), adapterOverride: o.mock === false ? {} : { '*': 'mock' } });
   const r = e.reload();
   if (!r.ok) throw new Error(`invalid workflow: ${r.diagnostics.map((d) => `${d.line}:${d.col} ${d.message}`).join('; ')}`);

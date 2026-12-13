@@ -44,7 +44,7 @@ const TOP_KEYS = [
   'naming',
   'stages',
 ];
-/** Keys kept for later versions of wf; using them now is E900. */
+/** Keys kept for later versions of tc; using them now is E900. */
 const RESERVED_KEYS = ['plugins', 'hooks', 'triggers', 'secrets', 'schedules', 'teams', 'remotes'];
 const INFORM_EVENTS = ['gate_opened', 'blocked', 'step_failed', 'verdict', 'child_question', 'talk_required', 'done'];
 export const SPECIAL_TARGETS = ['@start', 'done', 'dropped', 'blocked'];
@@ -226,7 +226,7 @@ function strMap(ctx: Ctx, path: Path, v: unknown): Record<string, string> {
   return out;
 }
 
-/** `${var.x}` substitution in every string, recursively. Runtime `${WF_*}` stay as they are. */
+/** `${var.x}` substitution in every string, recursively. Runtime `${TC_*}` stay as they are. */
 function substitute(v: unknown, vars: Obj, ctx: Ctx, path: Path): unknown {
   if (typeof v === 'string') {
     const whole = /^\$\{var\.([\w.-]+)\}$/.exec(v);
@@ -286,8 +286,8 @@ function merge(a: Obj, b: Obj): Obj {
 
 function build(raw0: Obj, ctx: Ctx): Workflow {
   for (const k of Object.keys(raw0)) {
-    if (RESERVED_KEYS.includes(k)) ctx.err([k], 'E900', `'${k}' is reserved for a later version of wf`);
-    else if (k === 'global') ctx.err([k], 'E101', "the global agent was removed: drive wf from any shell or Claude session with the wf CLI ('wf guide')");
+    if (RESERVED_KEYS.includes(k)) ctx.err([k], 'E900', `'${k}' is reserved for a later version of tc`);
+    else if (k === 'global') ctx.err([k], 'E101', "the global agent was removed: drive tc from any shell or Claude session with the tc CLI ('tc guide')");
     else if (!TOP_KEYS.includes(k)) ctx.err([k], 'E101', `unknown top-level key '${k}'`);
   }
   const version = raw0.version;
@@ -622,7 +622,7 @@ function buildSources(ctx: Ctx, v: unknown): Record<string, SourceDef> {
         priority: d.priority as number | undefined,
         labels: d.labels === undefined ? undefined : strList(ctx, [...p, 'defaults', 'labels'], d.labels),
       },
-      branch: str(ctx, [...p, 'branch'], s.branch) ?? 'wf/{id}-{slug}',
+      branch: str(ctx, [...p, 'branch'], s.branch) ?? 'tc/{id}-{slug}',
       actor_overrides: strMap(ctx, [...p, 'actor_overrides'], s.actor_overrides) as Record<string, 'mock'>,
       workflow: str(ctx, [...p, 'workflow'], s.workflow),
     };

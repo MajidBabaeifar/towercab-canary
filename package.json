@@ -1,7 +1,7 @@
 {
-  "name": "wf",
+  "name": "tc",
   "version": "0.1.0",
-  "description": "wf: a local workflow manager for AI-assisted software delivery.",
+  "description": "tc: a local workflow manager for AI-assisted software delivery.",
   "type": "module",
   "license": "MIT",
   "private": true,
@@ -9,7 +9,7 @@
     "node": ">=24"
   },
   "bin": {
-    "wf": "src/cli/wf.ts"
+    "tc": "src/cli/tc.ts"
   },
   "scripts": {
     "build": "vite build",

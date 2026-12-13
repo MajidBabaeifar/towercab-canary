@@ -100,7 +100,7 @@ export class WfServer {
     if (origin && !okHosts.map((h) => `http://${h}`).includes(origin)) return { status: 403, msg: 'Forbidden origin' };
     const url = new URL(req.url ?? '/', 'http://x');
     const auth = String(req.headers.authorization ?? '');
-    const cookie = /(?:^|;\s*)wf_token=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1];
+    const cookie = /(?:^|;\s*)tc_token=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1];
     const given = auth.startsWith('Bearer ') ? auth.slice(7) : (url.searchParams.get('token') ?? cookie);
     if (given !== this.token) return { status: 401, msg: 'Unauthorized' };
     return null;
@@ -129,12 +129,12 @@ export class WfServer {
   private static(url: URL, res: ServerResponse) {
     const token = url.searchParams.get('token');
     const headers: Record<string, string> = {};
-    if (token) headers['set-cookie'] = `wf_token=${token}; HttpOnly; SameSite=Strict; Path=/`;
+    if (token) headers['set-cookie'] = `tc_token=${token}; HttpOnly; SameSite=Strict; Path=/`;
     let p = normalize(url.pathname).replace(/^\/+/, '');
     if (!p || !existsSync(join(UI_DIST, p)) || statSync(join(UI_DIST, p)).isDirectory()) p = 'index.html';
     const file = join(UI_DIST, p);
     if (!file.startsWith(UI_DIST) || !existsSync(file)) {
-      res.writeHead(200, { 'content-type': 'text/plain', ...headers }).end('wf: the UI is not built. Run npm run build.\n');
+      res.writeHead(200, { 'content-type': 'text/plain', ...headers }).end('tc: the UI is not built. Run npm run build.\n');
       return;
     }
     // hashed assets may be cached forever; the page itself never, so a rebuilt UI loads at once
@@ -152,7 +152,7 @@ export class WfServer {
     if (method === 'POST' && a === 'reload') return e.reload();
     if (method === 'POST' && a === 'load') return loadSource(e, String(body.source), { repo: body.repo as string | undefined });
     if (a === 'agent') {
-      const sid = String(req.headers['x-wf-session'] ?? '');
+      const sid = String(req.headers['x-tc-session'] ?? '');
       if (method === 'GET' && b === 'tools') {
         const row = e.store.session(sid);
         const role = row?.role ?? 'step';
