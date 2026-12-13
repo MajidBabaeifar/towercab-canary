@@ -1,4 +1,4 @@
-// The wf command (CLI-1, CLI-2). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running.
+// The wf command (CLI-1..CLI-4). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -12,10 +12,13 @@ import { WfServer } from '../server/server.ts';
 import { Sessions } from '../sessions.ts';
 import { Store } from '../store.ts';
 import { Clock } from '../util/clock.ts';
+import { parseDuration } from '../util/duration.ts';
+import { GUIDE, installSkill, matches, type Row, screenText, startServer, stopServer, type WaitFor } from './headless.ts';
 
 class Usage extends Error {}
 class NoServer extends Error {}
 class ServerError extends Error {}
+class TimedOut extends Error {}
 
 interface Args {
   pos: string[];
@@ -55,6 +58,8 @@ export function parseArgs(argv: string[]): Args {
 const HELP = `wf [--home dir] [--json] <command>
 
   serve [--port 7420] [--open] [--time-scale f] [--adapter-override a=mock] [--workflow f]
+  start [serve options] | stop                            (the server in the background)
+  app [serve options]                                     (the desktop app; starts the server)
   validate [--workflow f]
   reload | status
   items [--section s] [--stage s] [--status s]
@@ -62,12 +67,26 @@ const HELP = `wf [--home dir] [--json] <command>
   create --title T [--key K] [--autonomy a2] [--label l] [--repo p] [--workflow w] [--source s]
   create --line "a3 KEY title"
   load <source> [--repo p]
-  attach <item|session|global> [--child step] [--ro]      (Ctrl-] detaches)
+  attach <item|session> [--child step] [--ro]             (Ctrl-] detaches)
   send <target> "text" [--child step] [--no-submit]
   approve <item> [--comment c] | reject <item> --comment c | decide <item> <choice> [--comment c] | done <item>
   op <item> <action> [args...] --reason r [--carry n=ref] [--to stage] [--if verdict_pass|always] [--rev n]
   log <item> [-f] | diff <item> [--attempt] [--stat] | purge <item> --yes
+  wait [item] [--for your_move|done|blocked] [--timeout PT30M]   (exit 4 on timeout)
+  screen <item|session> [--child step] [--lines n]
+  guide | skill install [--dir ~/.claude/skills]           (how a Claude session drives wf)
 `;
+
+/** The serve options of a start/app command line, passed on to `wf serve`. */
+function serveArgs(argv: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    if (['--port', '--time-scale', '--adapter-override', '--workflow'].includes(k)) out.push(k, argv[++i]);
+    else if (/^--(port|time-scale|adapter-override|workflow)=/.test(k)) out.push(k);
+  }
+  return out;
+}
 
 function homeOf(a: Args): string {
   return resolve(String(a.flags.home ?? process.env.WF_HOME ?? '.'));
@@ -130,7 +149,6 @@ function print(a: Args, data: unknown, human: () => string) {
 }
 
 async function resolveSession(home: string, target: string, child?: string): Promise<string> {
-  if (target === 'global') return 'global';
   if (!/^(WI-)?\d+$/i.test(target)) return target;
   const d = (await api(home, 'GET', `/api/items/${itemRef(target)}`)) as ItemDetail;
   if (!child) {
@@ -301,6 +319,58 @@ export async function main(argv: string[]): Promise<number> {
       }
       return r.workflow ? 0 : 1;
     }
+    case 'start': {
+      const s = await startServer(home, serveArgs(argv));
+      print(a, { url: s.url, pid: s.pid, started: s.started }, () => `${s.started ? 'started' : 'already running'}: ${s.url}`);
+      return 0;
+    }
+    case 'stop': {
+      const stopped = await stopServer(home);
+      print(a, { stopped }, () => (stopped ? 'stopped' : 'no server was running'));
+      return 0;
+    }
+    case 'app': {
+      const s = await startServer(home, serveArgs(argv));
+      const { launchApp } = await import('./app.ts');
+      await launchApp(s.url);
+      return 0;
+    }
+    case 'wait': {
+      const what = String(a.flags.for ?? 'your_move') as WaitFor;
+      if (!['your_move', 'done', 'blocked'].includes(what)) throw new Usage('--for takes your_move, done or blocked');
+      const limit = parseDuration(String(a.flags.timeout ?? 'PT30M'));
+      const every = Number(a.flags.every ?? 1000);
+      const key = rest[0] ? itemRef(rest[0]) : null;
+      const t0 = Date.now();
+      for (;;) {
+        const rows = (await api(home, 'GET', '/api/items')) as Row[];
+        const hit = rows.filter((r) => (!key || r.key === key) && matches(r, what));
+        if (key && !rows.some((r) => r.key === key)) throw new ServerError(`no item ${key}`);
+        if (hit.length) {
+          print(a, hit, () => hit.map((r) => `${r.key} ${r.name} — ${r.section} · ${r.stage}: ${r.reason}`).join('\n'));
+          return 0;
+        }
+        if (Date.now() - t0 >= limit) throw new TimedOut(`nothing reached ${what} within ${a.flags.timeout ?? 'PT30M'}`);
+        await new Promise((r) => setTimeout(r, every));
+      }
+    }
+    case 'screen': {
+      if (!rest[0]) throw new Usage('screen <item|session> [--child step] [--lines n]');
+      const sid = await resolveSession(home, rest[0], a.flags.child as string | undefined);
+      const r = (await api(home, 'GET', `/api/sessions/${sid}/replay`)) as { data: string; live: boolean; cols: number; rows: number };
+      const text = await screenText(r.data, r.cols, r.rows, a.flags.lines ? Number(a.flags.lines) : undefined);
+      print(a, { session: sid, live: r.live, text }, () => text);
+      return 0;
+    }
+    case 'guide':
+      console.log(GUIDE);
+      return 0;
+    case 'skill': {
+      if (rest[0] !== 'install') throw new Usage('skill install [--dir ~/.claude/skills]');
+      const file = installSkill(a.flags.dir ? resolve(String(a.flags.dir)) : undefined);
+      print(a, { file }, () => `wrote ${file}; any Claude Code session on this machine can now use the wf skill`);
+      return 0;
+    }
     case 'reload': {
       const r = (await api(home, 'POST', '/api/reload')) as { ok: boolean; version?: number; diagnostics: Parameters<typeof formatDiagnostic>[0][] };
       print(a, r, () => [...r.diagnostics.map(formatDiagnostic), r.ok ? `reloaded: version ${r.version}` : 'invalid; still on the last valid version'].join('\n'));
@@ -353,7 +423,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'attach': {
-      if (!rest[0]) throw new Usage('attach <item|session|global> [--child step] [--ro]');
+      if (!rest[0]) throw new Usage('attach <item|session> [--child step] [--ro]');
       await attach(home, await resolveSession(home, rest[0], a.flags.child as string | undefined), !!a.flags.ro);
       return 0;
     }
@@ -438,7 +508,7 @@ if (isMain) {
     (err: unknown) => {
       const e = err as Error;
       process.stderr.write(`wf: ${e.message}\n`);
-      process.exit(e instanceof Usage ? 2 : e instanceof NoServer ? 3 : 1);
+      process.exit(e instanceof Usage ? 2 : e instanceof NoServer ? 3 : e instanceof TimedOut ? 4 : 1);
     },
   );
 }

@@ -20,8 +20,8 @@ Status line: `Draft` = agreed, not built. `Live: <IDs>` lists the built rows.
 |---|---|---|
 | [workflow.md](workflow.md) | WF | The workflow YAML: keys, sources, actors, routes, stages, steps, gates, edges, expressions, validation |
 | [engine.md](engine.md) | ENG | Items, stage runs, failures, workspaces, admission, timers, versions, restart, sections, operator actions |
-| [agents.md](agents.md) | AGT | Sessions and adapters, the coordinator, the global agent, MCP tools, the owner's-word rule |
-| [ui.md](ui.md) | UI | The browser page: sidebar, header, terminal, shortcuts, deep links |
+| [agents.md](agents.md) | AGT | Sessions and adapters, the coordinator, MCP tools, the owner's-word rule |
+| [ui.md](ui.md) | UI | The page (desktop app or browser): sidebar, header, terminal, shortcuts, deep links |
 | [cli.md](cli.md) | CLI | The `wf` command |
-| [safety.md](safety.md) | SAF | Local-only server, token, no pushing, no remote tools, env filtering |
+| [safety.md](safety.md) | SAF | Local-only server, token, pushing only where allowed, no remote tools, env filtering |
 | [delivery.md](delivery.md) | DEL | The delivery example in `examples/delivery` |

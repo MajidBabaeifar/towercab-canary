@@ -41,7 +41,13 @@ actors:
   owner: { human: true, description: The owner decides where the item goes next. }
 
 autonomy:
-  levels: [a1, a2, a3, a4]
+  # What each level is trusted with (WF-16). The routes below also pick the line by level; G3 at a4
+  # is skipped by its own `when` on a clean first pass, so no level lists it in `passes`.
+  levels:
+    a1: { description: 'The owner approves the spec, the plan and the code.' }
+    a2: { description: 'One combined spec and plan for the owner to approve, then the code.' }
+    a3: { description: 'Straight to building; the owner approves the code before merge.' }
+    a4: { description: 'Straight to building; merge without asking when the first verify is clean.' }
   default: a3
   raise_after_start: refuse
 
@@ -69,12 +75,6 @@ coordinator:
   hibernate_after: PT15M
   final_grace: PT10M
   edits: never
-
-global:
-  actor: helper
-  prompt: prompts/global.md
-  inform: [blocked, done]
-  hibernate_after: PT30M
 
 naming:
   key: { field: key }

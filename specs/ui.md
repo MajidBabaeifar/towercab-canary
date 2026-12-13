@@ -5,7 +5,8 @@ Prefix: UI
 
 ## Purpose
 
-One browser screen shows every item, who has to act, and a live terminal of the chosen session.
+One screen shows every item, who has to act, and a live terminal of the chosen session. It opens in
+the wf desktop app or in a browser.
 
 ## Requirements
 
@@ -17,8 +18,7 @@ The page is a resizable sidebar on the left and, on the right, a one-line header
 
 ### UI-2 · Sidebar
 
-The sidebar lists items by section, with the global agent pinned on top, and each row says where the
-item is and why.
+The sidebar lists items by section, and each row says where the item is and why.
 
 - Four sections with counts; Done collapsed. Your move and the working sections are sorted oldest
   first (time in the current stage), Done newest first.
@@ -67,7 +67,7 @@ Each agent of the item has a tab showing its real terminal, which you can type i
 
 Keyboard shortcuts move between items and sessions.
 
-- Ctrl+Shift+Y next Your move; Ctrl+Shift+Up/Down previous/next row; Ctrl+Shift+G global;
+- Ctrl+Shift+Y next Your move; Ctrl+Shift+Up/Down previous/next row;
   Ctrl+Shift+O outputs; Ctrl+Shift+0 coordinator; Ctrl+Shift+1..9 agent tabs. A footer lists them.
 - Verified by: `manual: shortcuts`
 
@@ -75,7 +75,7 @@ Keyboard shortcuts move between items and sessions.
 
 Links open a session directly, and the tab title counts items waiting on you.
 
-- `#/<item>`, `#/<item>/outputs`, `#/<item>/<session>`, `#/global`. Title `(n) wf`.
+- `#/<item>`, `#/<item>/outputs`, `#/<item>/<session>`. Title `(n) wf`.
 - Verified by: `manual: deep link and title`
 
 ### UI-8 · Outputs
@@ -97,3 +97,16 @@ One glyph vocabulary for items and sessions shows who has to act.
 - ● needs you (amber), ◐ working (blue, pulsing), ○ waiting or idle, ✓ done, ☾ asleep, ✕ crashed.
   A session needs you when its terminal shows one of its adapter's prompt patterns (AGT-2).
 - Verified by: `sessions: a waiting Claude prompt is detected even without spaces`
+
+### UI-10 · Desktop app
+
+`wf app` opens the UI in its own window, where every key reaches the terminal.
+
+- An Electron window (`desktop/main.mjs`; `electron` is an optional dependency) around the same
+  page. It starts the server first when none runs (as `wf start`). It has no menu, so keys such as
+  Ctrl+W, Ctrl+T and Ctrl+R reach the focused terminal instead of a browser.
+- It only shows wf's own local address; any other link opens in the system browser. No Node in the
+  page (context isolation, no node integration).
+- When an item newly needs you, the app shows a system notification (the browser page does too,
+  once notifications are allowed).
+- Verified by: `desktop: the window keeps to wf's own address`, `manual: wf app opens and a terminal gets Ctrl+W`

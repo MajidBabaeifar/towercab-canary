@@ -6,7 +6,7 @@ import { test } from 'node:test';
 const titles = new Set<string>();
 for (const dir of ['tests', 'tests/e2e'])
   for (const f of readdirSync(dir).filter((x) => /\.(test|e2e)\.ts$/.test(x)))
-    for (const m of readFileSync(join(dir, f), 'utf8').matchAll(/\btest\('([^']+)'/g)) titles.add(m[1]);
+    for (const m of readFileSync(join(dir, f), 'utf8').matchAll(/\btest\((?:'([^']+)'|"([^"]+)")/g)) titles.add(m[1] ?? m[2]);
 
 test('specs: every live row names tests that exist', () => {
   const missing: string[] = [];

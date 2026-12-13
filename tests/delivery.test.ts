@@ -126,3 +126,9 @@ test('explain: a decision says why the item is there and where each choice leads
     await b.close();
   }
 });
+
+test('examples: the github flow is valid', () => {
+  const r = loadWorkflowFile(resolve('examples/github'));
+  assert.deepEqual(r.diagnostics.filter((d) => d.severity === 'error'), []);
+  assert.equal((r.workflow?.actors.shipper as { push: boolean }).push, true);
+});

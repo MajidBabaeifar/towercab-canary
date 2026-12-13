@@ -17,8 +17,13 @@ export function promptPatterns(adapter: string, configured: string[] | undefined
   return adapter === 'claude' ? CLAUDE_PROMPT_PATTERNS : [];
 }
 
-/** Remote tools agents may never run (SAF-3). */
+/** Remote tools agents may never run (SAF-3); a push actor may still use gh (SAF-5). */
 export const REMOTE_COMMANDS = ['glab', 'gh', 'curl', 'wget', 'ssh', 'scp', 'rsync', 'nc', 'ncat', 'telnet', 'ftp', 'sftp'];
+
+/** The remote tools denied to a session: all of them, or all but gh for a push actor (SAF-5). */
+export function remoteDenied(push: boolean): string[] {
+  return push ? REMOTE_COMMANDS.filter((c) => c !== 'gh') : REMOTE_COMMANDS;
+}
 
 export interface LaunchInput {
   actor: AgentActor;
@@ -35,6 +40,8 @@ export interface LaunchInput {
   disallowed: string[];
   mockFile?: string;
   role: string;
+  /** SAF-5: this session may push, fetch, pull and use gh */
+  push?: boolean;
 }
 
 export interface Launch {
@@ -76,8 +83,9 @@ export function buildLaunch(i: LaunchInput): Launch {
       const mcp = {
         mcpServers: { wf: { command: process.execPath, args: [...NODE_ARGS, WF_MAIN, 'mcp'], env: pick(env, ['WF_URL', 'WF_TOKEN', 'WF_SESSION', 'WF_HOME']) } },
       };
-      const deny = [...REMOTE_COMMANDS, ...i.disallowed].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`]);
-      deny.push('Bash(git push:*)', 'Bash(git fetch:*)', 'Bash(git clone:*)', 'Bash(git pull:*)', 'WebFetch');
+      const deny = [...remoteDenied(!!i.push), ...i.disallowed].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`]);
+      if (!i.push) deny.push('Bash(git push:*)', 'Bash(git fetch:*)', 'Bash(git pull:*)');
+      deny.push('Bash(git clone:*)', 'WebFetch');
       // read_only: Claude's normal mode, but no file edits (plan mode would ask before every wf tool)
       if (perms === 'read_only') deny.push(...EDIT_TOOLS);
       const settings = {

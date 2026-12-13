@@ -638,13 +638,15 @@ export class Engine extends EventEmitter {
     return `${base}${run ? `-r${run.id}` : ''}${suffix ? `-${suffix}` : ''}`.replace(/[^\w.-]/g, '_');
   }
 
-  baseEnv(item: Item | null, sessionId: string, agent: boolean): Record<string, string> {
+  baseEnv(item: Item | null, sessionId: string, agent: boolean, opts: { push?: boolean; keep?: string[] } = {}): Record<string, string> {
     const wf = this.global();
     const env = agent ? filterEnv(process.env, wf.security.env_deny) : (Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>);
+    // SAF-5: names this actor keeps even though env_deny matches them
+    for (const k of opts.keep ?? []) if (process.env[k] !== undefined) env[k] = process.env[k] as string;
     if (agent) dropParentClaudeEnv(env);
     return {
       ...env,
-      ...noPushEnv(this.runDir),
+      ...(opts.push ? {} : noPushEnv(this.runDir)),
       WF_HOME: this.home,
       WF_URL: this.url(),
       WF_TOKEN: this.token,
@@ -751,7 +753,7 @@ export class Engine extends EventEmitter {
     const outFile = join(this.runDir, 'outputs', `${run.id}${sub ? `-${sub}` : ''}.json`);
     mkdirSync(join(this.runDir, 'outputs'), { recursive: true });
     rmSync(outFile, { force: true });
-    const env = { ...this.baseEnv(item, '', false), ...actor.env, WF_STEP: step.id, WF_OUTPUT: outFile, WF_INPUTS: JSON.stringify(this.inputs(item, step)) };
+    const env = { ...this.baseEnv(item, '', false, { push: actor.push }), ...actor.env, WF_STEP: step.id, WF_OUTPUT: outFile, WF_INPUTS: JSON.stringify(this.inputs(item, step)) };
     const r = await this.runCommand(
       item,
       'script',
@@ -860,10 +862,11 @@ export class Engine extends EventEmitter {
         prompt: this.agentPrompt(item, stage, step),
         resume: resumeId,
         home: this.home,
-        env: { ...this.baseEnv(item, sid, true), WF_STEP: step.id },
+        env: { ...this.baseEnv(item, sid, true, { push: actor.push, keep: actor.keep_env }), WF_STEP: step.id },
         disallowed: g.security.agent_disallowed_commands,
         mockFile: actor.mock,
         role: 'step',
+        push: actor.push,
       });
       this.store.patchStepRun(run.id, { session_id: sid, agent_session: launch.agentSession });
       let finish!: (r: StepResult) => void;
@@ -922,7 +925,7 @@ export class Engine extends EventEmitter {
           state: 'running',
           agent_session: launch.agentSession,
           interactive: 1,
-          flags: { permissions: actor.permissions, talk: step.session?.talk ?? null, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) },
+          flags: { permissions: actor.permissions, push: actor.push, talk: step.session?.talk ?? null, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) },
         },
         launch.argv,
         item.workspace ?? this.home,
@@ -1103,6 +1106,13 @@ export class Engine extends EventEmitter {
           this.store.patchItem(item.id, { standing_orders: orders }, this.now());
           this.decide(d.id, so.choice, 'standing order');
         }
+        // WF-16: the item's autonomy level may pass this approval on its own (never when escalated)
+        const passes = this.flow(item.version_id).autonomy.defs[item.autonomy]?.passes ?? [];
+        if (d.status === 'open' && this.store.decision(d.id)?.status === 'open' && !forcedOpen && (passes === '*' || passes.includes(cond.id) || passes.includes(stage.id))) {
+          const choice = cond.choices.includes('approve') ? 'approve' : cond.choices[0];
+          this.event(item.id, 'autonomy_passed', { level: item.autonomy, ref: cond.id, choice });
+          this.decide(d.id, choice, `autonomy ${item.autonomy}`);
+        }
         const closed = await this.waitDecision(d, signal);
         const choice = closed.choice as string;
         return cond.map[choice] ?? (choice === 'approve' ? 'pass' : choice);
@@ -1115,7 +1125,7 @@ export class Engine extends EventEmitter {
   start() {
     for (const s of this.store.sessions()) {
       if (['running', 'starting', 'idle', 'queued'].includes(s.state) && !this.sessions.get(s.id))
-        this.store.patchSession(s.id, { state: s.role === 'coordinator' || s.role === 'global' ? 'hibernated' : 'ended', ended_at: this.now() });
+        this.store.patchSession(s.id, { state: s.role === 'coordinator' ? 'hibernated' : 'ended', ended_at: this.now() });
     }
     for (const it of this.store.items()) if (it.status === 'active') this.startDriver(it.id);
   }

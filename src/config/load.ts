@@ -6,6 +6,7 @@ import { isMap, LineCounter, parseDocument, type Document } from 'yaml';
 import { ExprError, names, parse as parseExpr } from '../expr.ts';
 import { isDuration, parseDuration } from '../util/duration.ts';
 import type {
+  LevelDef,
   ActorDef,
   AgentHostDef,
   Command,
@@ -40,7 +41,6 @@ const TOP_KEYS = [
   'defaults',
   'workflows',
   'coordinator',
-  'global',
   'naming',
   'stages',
 ];
@@ -287,6 +287,7 @@ function merge(a: Obj, b: Obj): Obj {
 function build(raw0: Obj, ctx: Ctx): Workflow {
   for (const k of Object.keys(raw0)) {
     if (RESERVED_KEYS.includes(k)) ctx.err([k], 'E900', `'${k}' is reserved for a later version of wf`);
+    else if (k === 'global') ctx.err([k], 'E101', "the global agent was removed: drive wf from any shell or Claude session with the wf CLI ('wf guide')");
     else if (!TOP_KEYS.includes(k)) ctx.err([k], 'E101', `unknown top-level key '${k}'`);
   }
   const version = raw0.version;
@@ -336,13 +337,20 @@ function build(raw0: Obj, ctx: Ctx): Workflow {
       ctx.err(['sources', s.id, 'workflow'], 'E104', `unknown workflow '${s.workflow}'`);
 
   const coordinator = raw.coordinator === undefined ? undefined : buildHost(ctx, 'coordinator', raw.coordinator, actors);
-  const global = raw.global === undefined ? undefined : buildHost(ctx, 'global', raw.global, actors);
-  if (version === 2) {
-    if (!coordinator) ctx.err(['coordinator'], 'E102', 'is required in version 2');
-    if (!global) ctx.err(['global'], 'E102', 'is required in version 2');
-  }
+  if (version === 2 && !coordinator) ctx.err(['coordinator'], 'E102', 'is required in version 2');
   const naming = buildNaming(ctx, raw.naming);
   lintWorkflow(ctx, stages, workflows);
+  // WF-16: what a level passes must be an approval id or a stage id with an approval
+  const approvals = new Set<string>();
+  for (const st of Object.values(stages))
+    for (const g of st.gate)
+      if (g.kind === 'approval') {
+        approvals.add(g.id);
+        approvals.add(st.id);
+      }
+  for (const [lv, d] of Object.entries(autonomy.defs))
+    if (Array.isArray(d.passes))
+      for (const id of d.passes) if (!approvals.has(id)) ctx.err(['autonomy', 'levels', lv, 'passes'], 'E104', `'${id}' is not an approval id or a stage with an approval`);
 
   return {
     version: (version === 1 ? 1 : 2) as 1 | 2,
@@ -358,18 +366,16 @@ function build(raw0: Obj, ctx: Ctx): Workflow {
     defaults,
     workflows,
     coordinator,
-    global,
     naming,
     stages,
   };
 }
 
-/** WF-2: version 1 had no coordinator/global and no session context. */
+/** WF-2: version 1 had no coordinator and no session context. */
 function shimV1(raw: Obj) {
   const actors = isObj(raw.actors) ? raw.actors : {};
   const firstAgent = Object.entries(actors).find(([, a]) => isObj(a) && (a.adapter !== undefined || a.model !== undefined))?.[0];
   if (firstAgent && raw.coordinator === undefined) raw.coordinator = { actor: firstAgent, prompt: '' };
-  if (firstAgent && raw.global === undefined) raw.global = { actor: firstAgent, prompt: '' };
   const d = (raw.defaults = isObj(raw.defaults) ? raw.defaults : {}) as Obj;
   const s = (d.session = isObj(d.session) ? d.session : {}) as Obj;
   if (s.context === undefined) s.context = 'fresh';
@@ -378,12 +384,30 @@ function shimV1(raw: Obj) {
 function buildAutonomy(ctx: Ctx, v: unknown): Workflow['autonomy'] {
   const a = isObj(v) ? v : {};
   keys(ctx, ['autonomy'], a, ['levels', 'default', 'raise_after_start']);
-  const levels = a.levels === undefined ? ['a1', 'a2', 'a3', 'a4'] : strList(ctx, ['autonomy', 'levels'], a.levels);
+  // WF-16: a mapping `<level>: {description, passes}` (lowest first), or a plain list of names
+  const defs: Record<string, LevelDef> = {};
+  let levels: string[];
+  if (a.levels === undefined) levels = ['a1', 'a2', 'a3', 'a4'];
+  else if (isObj(a.levels)) {
+    levels = Object.keys(a.levels);
+    for (const [lv, d0] of Object.entries(a.levels)) {
+      const p = ['autonomy', 'levels', lv];
+      const d = d0 === null || d0 === undefined ? {} : d0;
+      if (!isObj(d)) {
+        ctx.err(p, 'E103', 'must be a mapping {description, passes}');
+        continue;
+      }
+      keys(ctx, p, d, ['description', 'passes']);
+      const passes = d.passes === '*' ? '*' : d.passes === undefined ? [] : strList(ctx, [...p, 'passes'], d.passes);
+      defs[lv] = { description: str(ctx, [...p, 'description'], d.description), passes };
+    }
+  } else levels = strList(ctx, ['autonomy', 'levels'], a.levels);
+  for (const lv of levels) defs[lv] ??= { passes: [] };
   const def = str(ctx, ['autonomy', 'default'], a.default) ?? levels[0] ?? 'a1';
   if (levels.length && !levels.includes(def)) ctx.err(['autonomy', 'default'], 'E104', `'${def}' is not one of the levels`);
   const raise = a.raise_after_start ?? 'allow';
   if (raise !== 'allow' && raise !== 'refuse') ctx.err(['autonomy', 'raise_after_start'], 'E103', 'must be allow or refuse');
-  return { levels, default: def, raise_after_start: raise as 'allow' | 'refuse' };
+  return { levels, defs, default: def, raise_after_start: raise as 'allow' | 'refuse' };
 }
 
 function buildSession(ctx: Ctx, path: Path, v: unknown): SessionDef | undefined {
@@ -450,10 +474,16 @@ function buildDefaults(ctx: Ctx, d: Obj): Defaults {
   };
 }
 
+function bool(ctx: Ctx, path: Path, v: unknown): boolean {
+  if (v === undefined) return false;
+  if (typeof v !== 'boolean') ctx.err(path, 'E103', 'must be true or false');
+  return v === true;
+}
+
 function buildSecurity(ctx: Ctx, v: unknown): Workflow['security'] {
   const s = isObj(v) ? v : {};
   keys(ctx, ['security'], s, ['unsafe_agent_args', 'env_deny', 'agent_disallowed_commands', 'allow_push', 'pretrust_workspaces']);
-  if (s.allow_push === true) ctx.err(['security', 'allow_push'], 'E108', 'allow_push: true is rejected: wf never pushes');
+  if (s.allow_push !== undefined) ctx.err(['security', 'allow_push'], 'E108', 'pushing is set per actor: give the actor that may push `push: true` (SAF-5)');
   const u = s.unsafe_agent_args ?? 'refuse';
   if (u !== 'refuse' && u !== 'allow') ctx.err(['security', 'unsafe_agent_args'], 'E103', 'must be refuse or allow');
   return {
@@ -488,7 +518,7 @@ function buildActors(
       keys(ctx, p, a, ['human', 'description']);
       out[id] = { id, kind: 'human', description: str(ctx, [...p, 'description'], a.description) };
     } else if (a.run !== undefined) {
-      keys(ctx, p, a, ['run', 'timeout', 'idempotent', 'writes', 'env']);
+      keys(ctx, p, a, ['run', 'timeout', 'idempotent', 'writes', 'env', 'push']);
       const run = cmd(ctx, [...p, 'run'], a.run);
       out[id] = {
         id,
@@ -498,9 +528,10 @@ function buildActors(
         idempotent: a.idempotent === true,
         writes: a.writes === undefined ? undefined : strList(ctx, [...p, 'writes'], a.writes),
         env: strMap(ctx, [...p, 'env'], a.env),
+        push: bool(ctx, [...p, 'push'], a.push),
       };
     } else if (a.adapter !== undefined || a.model !== undefined || a.command !== undefined || a.mock !== undefined) {
-      keys(ctx, p, a, ['adapter', 'model', 'permissions', 'args', 'per_level', 'command', 'mock', 'writes', 'env']);
+      keys(ctx, p, a, ['adapter', 'model', 'permissions', 'args', 'per_level', 'command', 'mock', 'writes', 'env', 'push', 'keep_env']);
       const adapter = str(ctx, [...p, 'adapter'], a.adapter) ?? 'claude';
       if (!BUILTIN_ADAPTERS.includes(adapter) && !adapters[adapter])
         ctx.err([...p, 'adapter'], 'E104', `unknown adapter '${adapter}'`);
@@ -526,6 +557,8 @@ function buildActors(
         mock: a.mock === undefined ? undefined : homePath(ctx, [...p, 'mock'], a.mock),
         writes: a.writes === undefined ? undefined : strList(ctx, [...p, 'writes'], a.writes),
         env: strMap(ctx, [...p, 'env'], a.env),
+        push: bool(ctx, [...p, 'push'], a.push),
+        keep_env: strList(ctx, [...p, 'keep_env'], a.keep_env),
       };
     } else ctx.err(p, 'E103', 'cannot tell the actor kind: give adapter/model (agent), run (script) or human: true');
   }
@@ -892,7 +925,7 @@ function buildRoutes(ctx: Ctx, v: unknown, stages: Record<string, StageDef>): Ro
   return out;
 }
 
-function buildHost(ctx: Ctx, key: 'coordinator' | 'global', v: unknown, actors: Record<string, ActorDef>): AgentHostDef | undefined {
+function buildHost(ctx: Ctx, key: 'coordinator', v: unknown, actors: Record<string, ActorDef>): AgentHostDef | undefined {
   if (!isObj(v)) {
     ctx.err([key], 'E103', 'must be a mapping');
     return undefined;

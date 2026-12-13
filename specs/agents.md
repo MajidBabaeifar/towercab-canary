@@ -6,7 +6,8 @@ Prefix: AGT
 ## Purpose
 
 Agents and scripts run in terminal sessions a person can watch and type into. Each item has a
-coordinator; one global agent sees all items. Agents change things only with the owner's word.
+coordinator. Agents change things only with the owner's word. Across items, a person (or any Claude
+session they start) works through the CLI instead of a global agent (CLI-3).
 
 ## Requirements
 
@@ -75,8 +76,7 @@ The coordinator can start a few read-only helpers, and edits only when no builde
 Agents talk to wf through MCP tools served by `wf mcp`.
 
 - Step agents: `wf_context`, `wf_submit`, `wf_message`, local git. Coordinator: `wf_item`, `wf_op`,
-  `wf_ask`, `wf_propose`, `wf_spawn`. Global agent: those for any item plus `wf_items`,
-  `wf_create`, `wf_load`, `wf_reload`.
+  `wf_ask`, `wf_propose`, `wf_spawn`. The global agent and its tools are removed.
 - Verified by: `mcp: tools listed by role`
 
 ### AGT-8 · The owner's word

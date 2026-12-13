@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Admission } from '../src/engine/engine.ts';
+import { runOp } from '../src/engine/ops.ts';
 import { boot, stagesOf, tmpHome, until, wf } from './helpers.ts';
 
 const ACTORS = `actors:
@@ -273,6 +274,46 @@ test('engine: approval waits for the person', async () => {
     assert.throws(() => b.e.decide(d.id, 'rework'), /comment is required/);
     b.e.decide(d.id, 'approve');
     await until(() => b.e.mustItem(it.id).status === 'done');
+  } finally {
+    await b.close();
+  }
+});
+
+const LEVELS = `autonomy:
+  default: a1
+  levels:
+    a1: { description: the owner approves }
+    a2: { description: G1 passes on its own, passes: [G1] }
+`;
+
+test('engine: an approval the level passes is decided without waiting', async () => {
+  const b = await boot(tmpHome(wf(`${ACTORS}${LEVELS}stages:\n  - { id: a, gate: [{ approval: { id: G1, choices: [approve, rework] } }], on: { rework: dropped } }\n`)));
+  try {
+    const low = b.e.create({ title: 'waits', autonomy: 'a1' });
+    const high = b.e.create({ title: 'passes', autonomy: 'a2' });
+    await until(() => b.e.mustItem(high.id).status === 'done');
+    const d = b.store.decisions(high.id).find((x) => x.kind === 'approval');
+    assert.equal(d?.choice, 'approve');
+    assert.equal(d?.comment, 'autonomy a2');
+    await until(() => b.store.openDecisions(low.id).find((x) => x.kind === 'approval'));
+    assert.equal(b.e.mustItem(low.id).status, 'active');
+  } finally {
+    await b.close();
+  }
+});
+
+test('engine: an escalated item waits even when its level passes the approval', async () => {
+  const b = await boot(
+    tmpHome(wf(`${ACTORS}${LEVELS}stages:\n  - { id: a, steps: [{ id: ok, actor: me, outcomes: [pass] }], gate: [{ approval: { id: G1 } }] }\n`)),
+  );
+  try {
+    const it = b.e.create({ title: 'escalated', autonomy: 'a2' });
+    const person = await until(() => b.store.openDecisions(it.id).find((x) => x.kind === 'person'));
+    await runOp(b.e, it.id, { action: 'escalate', args: [], reason: 'look at this one', by: 'test' });
+    b.e.decide(person.id, 'pass');
+    const d = await until(() => b.store.openDecisions(it.id).find((x) => x.kind === 'approval'));
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(b.store.decision(d.id)?.status, 'open');
   } finally {
     await b.close();
   }

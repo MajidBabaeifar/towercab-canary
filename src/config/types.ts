@@ -30,6 +30,10 @@ export interface AgentActor {
   mock?: string;
   writes?: string[];
   env: Record<string, string>;
+  /** SAF-5: may push and use gh */
+  push: boolean;
+  /** names env_deny would remove but this actor keeps (e.g. GH_TOKEN) */
+  keep_env: string[];
 }
 export interface ScriptActor {
   id: string;
@@ -39,6 +43,7 @@ export interface ScriptActor {
   idempotent: boolean;
   writes?: string[];
   env: Record<string, string>;
+  push: boolean;
 }
 export interface HumanActor {
   id: string;
@@ -178,15 +183,26 @@ export interface Workflow {
   sources: Record<string, SourceDef>;
   actors: Record<string, ActorDef>;
   adapters: Record<string, AdapterDef>;
-  autonomy: { levels: string[]; default: string; raise_after_start: 'allow' | 'refuse' };
+  autonomy: {
+    levels: string[];
+    /** WF-16: what each level is trusted with */
+    defs: Record<string, LevelDef>;
+    default: string;
+    raise_after_start: 'allow' | 'refuse';
+  };
   limits: { max_running_sessions: number; max_live_coordinators: number };
   security: { unsafe_agent_args: 'refuse' | 'allow'; env_deny: string[]; agent_disallowed_commands: string[]; pretrust_workspaces: boolean };
   defaults: Defaults;
   workflows: RouteDef[];
   coordinator?: AgentHostDef;
-  global?: AgentHostDef;
   naming?: NamingDef;
   stages: Record<string, StageDef>;
+}
+
+export interface LevelDef {
+  description?: string;
+  /** approval ids or stage ids this level decides on its own; '*' = every approval */
+  passes: string[] | '*';
 }
 
 export interface Diagnostic {

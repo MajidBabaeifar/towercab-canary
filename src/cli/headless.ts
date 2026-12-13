@@ -1,0 +1,158 @@
+// Headless control (CLI-3) and the guide for Claude sessions (CLI-4).
+
+import { spawn } from 'node:child_process';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import xterm from '@xterm/headless';
+import { NODE_ARGS, WF_MAIN } from '../adapters.ts';
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export interface ServerInfo {
+  base: string;
+  token: string;
+  pid: number;
+  url: string;
+}
+
+/** The running server of a home, or null when none answers. */
+export async function runningServer(home: string): Promise<ServerInfo | null> {
+  const sj = join(home, 'run', 'server.json');
+  const tf = join(home, 'run', 'server.token');
+  if (!existsSync(sj) || !existsSync(tf)) return null;
+  try {
+    const { port, pid } = JSON.parse(readFileSync(sj, 'utf8')) as { port: number; pid: number };
+    const token = readFileSync(tf, 'utf8').trim();
+    const base = `http://127.0.0.1:${port}`;
+    const r = await fetch(`${base}/api/status`, { headers: { authorization: `Bearer ${token}` } });
+    return r.ok ? { base, token, pid, url: `${base}/?token=${token}` } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** `wf start`: run `wf serve` in the background and return once it answers. */
+export async function startServer(home: string, serveArgs: string[], timeoutMs = 20_000): Promise<ServerInfo & { started: boolean }> {
+  const running = await runningServer(home);
+  if (running) return { ...running, started: false };
+  mkdirSync(join(home, 'run'), { recursive: true });
+  const logFile = join(home, 'run', 'server.log');
+  const fd = openSync(logFile, 'a');
+  const child = spawn(process.execPath, [...process.execArgv, ...NODE_ARGS, WF_MAIN, '--home', home, 'serve', ...serveArgs], {
+    detached: true,
+    stdio: ['ignore', fd, fd],
+    env: process.env,
+  });
+  closeSync(fd);
+  let exited: number | null = null;
+  child.on('exit', (c) => {
+    exited = c ?? 1;
+  });
+  child.unref();
+  const t0 = Date.now();
+  for (;;) {
+    const s = await runningServer(home);
+    if (s) return { ...s, started: true };
+    if (exited !== null || Date.now() - t0 > timeoutMs) {
+      const tail = existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').slice(-8).join('\n') : '';
+      throw new Error(`the server did not start (${exited !== null ? `exit ${exited}` : 'no answer'}); ${logFile}:\n${tail}`);
+    }
+    await sleep(150);
+  }
+}
+
+/** `wf stop`: stop the background server and wait until it is gone. */
+export async function stopServer(home: string, timeoutMs = 20_000): Promise<boolean> {
+  const s = await runningServer(home);
+  if (!s) return false;
+  process.kill(s.pid, 'SIGTERM');
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    if (!existsSync(join(home, 'run', 'server.json'))) return true;
+    await sleep(150);
+  }
+  throw new Error(`the server (pid ${s.pid}) did not stop within ${Math.round(timeoutMs / 1000)}s`);
+}
+
+export type WaitFor = 'your_move' | 'done' | 'blocked';
+export interface Row {
+  key: string;
+  name: string;
+  section: string;
+  status: string;
+  stage: string;
+  reason: string;
+}
+
+export function matches(r: Row, what: WaitFor): boolean {
+  if (what === 'your_move') return r.section === 'your_move';
+  if (what === 'blocked') return r.status === 'blocked';
+  return r.section === 'done';
+}
+
+/** `wf screen`: what a terminal shows now, from its replay log, as plain text. */
+export async function screenText(data: string, cols: number, rows: number, lines?: number): Promise<string> {
+  const term = new xterm.Terminal({ cols, rows, scrollback: 0, allowProposedApi: true });
+  await new Promise<void>((r) => term.write(data, r));
+  const buf = term.buffer.active;
+  const out: string[] = [];
+  for (let y = 0; y < rows; y++) out.push(buf.getLine(buf.viewportY + y)?.translateToString(true) ?? '');
+  term.dispose();
+  while (out.length && !out[out.length - 1].trim()) out.pop();
+  return (lines ? out.slice(-lines) : out).join('\n');
+}
+
+export const GUIDE = `# Driving wf from the command line
+
+wf runs work items through a flow defined in \`<home>/workflow.yaml\`. Each item moves through
+stages; agents and scripts run its steps in terminal sessions, and some stages wait for a person
+(approvals, questions, "where next?"). Use the \`wf\` command; add \`--home <dir>\` when you are not in
+the wf home, and \`--json\` for machine-readable output.
+
+## Seeing what is going on
+
+- \`wf start\` starts the server in the background if none runs (\`wf stop\` stops it).
+- \`wf items\` lists every item with its section (your_move, agent_working, waiting, done), stage and
+  reason. \`wf items --section your_move\` shows only what waits for the person.
+- \`wf show WI-3\` shows one item: route, stage, steps, open decisions and sessions.
+- \`wf screen WI-3\` prints what the coordinator's terminal shows now; \`--child <step>\` picks a step
+  agent, \`--lines 40\` keeps the last lines.
+- \`wf log WI-3\` prints the item's events; \`wf diff WI-3 --stat\` shows its changes.
+- \`wf wait [WI-3] --for your_move|done|blocked --timeout PT30M\` blocks until an item gets there
+  (exit 4 on timeout).
+
+## Acting
+
+- \`wf create --line "a2 KEY title"\` creates an item (level, optional key, title).
+- \`wf approve WI-3\`, \`wf reject WI-3 --comment "why"\`, \`wf decide WI-3 <choice> [--comment c]\`,
+  \`wf done WI-3\` settle the item's open decision.
+- \`wf send WI-3 "text"\` types a line into the coordinator (\`--child <step>\` for a step agent).
+- \`wf op WI-3 <action> [args] --reason r\`: resume, goto <stage>, rerun <step>, set_autonomy <level>,
+  escalate, note, cancel, standing_order <stage> <choice>, and more.
+- \`wf validate\` checks the workflow file; \`wf reload\` loads it into the running server.
+
+## Rules
+
+- Act only on what the person asked for. Reading is always fine; approving, rejecting, deciding,
+  cancelling or changing autonomy needs their word in this conversation.
+- When an item waits for the person, tell them what is asked and the choices, and let them decide
+  unless they already told you what to choose.
+`;
+
+export function skillText(): string {
+  return `---
+name: wf
+description: See and steer the wf workflow server from the command line: list work items, what waits for the person, read agent terminals, approve or reject, send messages to coordinators. Use when the user asks about wf, its items, or wants to act on them.
+---
+
+${GUIDE}`;
+}
+
+/** `wf skill install`: write the guide as a Claude Code skill. */
+export function installSkill(dir = join(homedir(), '.claude', 'skills')): string {
+  const file = join(dir, 'wf', 'SKILL.md');
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, skillText());
+  return file;
+}

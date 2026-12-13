@@ -104,9 +104,6 @@ test('mcp: tools listed by role', async () => {
     const names = tools.result.tools.map((t: { name: string }) => t.name);
     assert.ok(names.includes('wf_op') && names.includes('wf_spawn') && !names.includes('wf_create'));
     assert.match(call.result.content[0].text, /"id": "WI-1"/);
-    const [, gtools] = await list('global');
-    const gnames = gtools.result.tools.map((t: { name: string }) => t.name);
-    assert.ok(gnames.includes('wf_create') && gnames.includes('wf_load') && !gnames.includes('wf_submit'));
   } finally {
     await b.close();
   }

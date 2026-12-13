@@ -23,9 +23,31 @@ The CLI covers serving, checking, listing, creating, attaching and deciding.
 - `serve [--port] [--open] [--time-scale f] [--adapter-override a=mock] [--workflow f]`,
   `validate [--workflow f]`, `reload`, `status`, `items [--section] [--stage] [--status]`,
   `show <item>`, `create --title T [...]` / `create --line "a3 KEY title"`, `load <source> [--repo p]`,
-  `attach <item|session|global> [--child step] [--ro]` (Ctrl-] detaches),
+  `attach <item|session> [--child step] [--ro]` (Ctrl-] detaches),
   `send <target> "text" [--child step] [--no-submit]`, `approve`, `reject --comment`,
   `decide <choice>`, `done`, `op <item> <action> ... --reason r`, `log <item> [-f]`,
   `diff <item> [--attempt] [--stat]`, `purge <item> --yes`, `mcp` (stdio MCP server for agents).
 - `serve` prints `http://127.0.0.1:<port>/?token=<t>`; default port 7420.
 - Verified by: `cli: serve, create, items and approve end to end`
+
+### CLI-3 · Headless control
+
+wf runs without the UI, and any shell or Claude session can see and steer it with commands.
+
+- `start [serve options]` runs the server in the background (log in `run/server.log`) and returns
+  once it answers; `stop` stops it. `wait [item] [--for your_move|done|blocked] [--timeout PT30M]`
+  returns when an item (or any item) gets there and prints it; exit 4 on timeout.
+  `screen <item|session> [--child step] [--lines n]` prints what a session's terminal shows now, as
+  plain text, rendered with `@xterm/headless` from its replay log.
+- With `--json` every command prints JSON.
+- Verified by: `cli: start, wait and stop run wf headless`, `cli: screen prints a session's terminal as text`
+
+### CLI-4 · A guide for Claude sessions
+
+A plain Claude Code session can learn to drive wf without extra setup.
+
+- `guide` prints how to drive wf from the CLI (what items, stages and decisions are, the commands,
+  and the owner's-word rule: act only on what the person asked). `skill install [--dir d]` writes it
+  as a Claude Code skill to `<d>/wf/SKILL.md` (default `~/.claude/skills`), so any session on the
+  machine can use it.
+- Verified by: `cli: skill install writes the guide as a Claude Code skill`

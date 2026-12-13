@@ -1,15 +1,14 @@
-// Coordinator, global agent, informs, hibernation, child questions, helpers, agent tools and the
+// Coordinator, informs, hibernation, child questions, helpers, agent tools and the
 // owner's-word rule (AGT-3..AGT-8).
 
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { buildLaunch, promptPatterns, REMOTE_COMMANDS } from '../adapters.ts';
+import { buildLaunch, promptPatterns, remoteDenied } from '../adapters.ts';
 import type { AgentActor, AgentHostDef } from '../config/types.ts';
 import { FINAL, type Decision, type Item, type SessionRow } from '../store.ts';
-import type { CreateInput, Engine } from './engine.ts';
+import type { Engine } from './engine.ts';
 import { choiceLabels, entryContext, informLine, informText, stageTitle } from './explain.ts';
 import { OpError, runOp, sectionOf, waitsForPerson, type OpAction } from './ops.ts';
-import { loadSource, parseLine } from './sources.ts';
 
 const IMPORTANT = ['blocked', 'gate_opened', 'child_question', 'talk_required', 'done'];
 const OWN_INITIATIVE: OpAction[] = ['note', 'name', 'escalate', 'ask', 'ask_clear', 'rerun', 'set_autonomy'];
@@ -20,7 +19,6 @@ export const TOOLS_BY_ROLE: Record<string, string[]> = {
   step: ['wf_context', 'wf_submit', 'wf_message', 'wf_ask'],
   coordinator: ['wf_context', 'wf_item', 'wf_op', 'wf_ask', 'wf_propose', 'wf_spawn', 'wf_message'],
   helper: ['wf_context', 'wf_item'],
-  global: ['wf_item', 'wf_items', 'wf_op', 'wf_ask', 'wf_propose', 'wf_message', 'wf_create', 'wf_load', 'wf_reload'],
 };
 
 export const TOOL_DOCS: Record<string, { description: string; properties: Record<string, unknown>; required?: string[] }> = {
@@ -30,9 +28,8 @@ export const TOOL_DOCS: Record<string, { description: string; properties: Record
     properties: { outputs: { type: 'object' }, outcome: { type: 'string' } },
   },
   wf_message: { description: "Type a message into another session of this item ('coordinator', a step id or a session id).", properties: { to: { type: 'string' }, text: { type: 'string' } }, required: ['to', 'text'] },
-  wf_ask: { description: 'Ask a question: a step agent asks the coordinator; the coordinator or global agent asks the owner.', properties: { question: { type: 'string' }, item: { type: 'string' } }, required: ['question'] },
+  wf_ask: { description: 'Ask a question: a step agent asks the coordinator; the coordinator asks the owner.', properties: { question: { type: 'string' }, item: { type: 'string' } }, required: ['question'] },
   wf_item: { description: 'Read an item: route, stage, steps, open decisions, sessions, trail.', properties: { item: { type: 'string' } } },
-  wf_items: { description: 'List items with section, stage and reason.', properties: { section: { type: 'string' } } },
   wf_op: {
     description:
       "Run an operator action on an item (resume, goto, rerun, start, force, set_autonomy, reroute, cancel, stop, note, ask, ask_clear, name, escalate, standing_order, standing_order_clear). Beyond read/note/rename/escalate/rerun-failed/lower-autonomy you must pass owner_quote: the owner's recent words asking for it; otherwise it becomes a proposal.",
@@ -45,9 +42,6 @@ export const TOOL_DOCS: Record<string, { description: string; properties: Record
     required: ['action', 'reason'],
   },
   wf_spawn: { description: 'Start a read-only helper session for this item (at most 2).', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
-  wf_create: { description: "Create an item from a line '[<level>] [<KEY>] <title>' or fields.", properties: { line: { type: 'string' }, title: { type: 'string' }, key: { type: 'string' }, autonomy: { type: 'string' } } },
-  wf_load: { description: 'Load items from a source.', properties: { source: { type: 'string' }, repo: { type: 'string' } }, required: ['source'] },
-  wf_reload: { description: 'Reload the workflow file.', properties: {} },
 };
 
 interface Pending {
@@ -79,7 +73,6 @@ export class Hub {
   start() {
     this.timer = setInterval(() => this.tick(), 400);
     this.timer.unref();
-    if (this.e.latest?.wf.global) void this.startGlobal().catch((err) => this.e.event(null, 'global_failed', { error: (err as Error).message }));
   }
 
   stop() {
@@ -93,22 +86,23 @@ export class Hub {
 
   // ------------------------------------------------------------ host sessions
 
-  private hostLaunch(role: 'coordinator' | 'global' | 'helper', host: AgentHostDef, item: Item | null, sid: string, resume: string | null, extraPrompt?: string) {
+  private hostLaunch(role: 'coordinator' | 'helper', host: AgentHostDef, item: Item | null, sid: string, resume: string | null, extraPrompt?: string) {
     const g = this.e.global();
     const actor = g.actors[host.actor] as AgentActor;
     const adapter = this.e.adapterFor(item, host.actor, actor.adapter);
     const base = host.prompt && existsSync(resolve(this.e.home, host.prompt)) ? readFileSync(resolve(this.e.home, host.prompt), 'utf8') : '';
     const intro =
-      role === 'global'
-        ? 'You are the global agent of wf. Use the wf_* tools to see and steer items.'
-        : role === 'helper'
-          ? `You are a read-only helper for ${item?.name}. Answer and report; do not edit files.`
-          : `You coordinate ${item?.name} (WI-${item?.id}). wf informs you of events; use the wf_* tools.`;
+      role === 'helper'
+        ? `You are a read-only helper for ${item?.name}. Answer and report; do not edit files.`
+        : `You coordinate ${item?.name} (WI-${item?.id}). wf informs you of events; use the wf_* tools.`;
     const permissions = role === 'helper' || (role === 'coordinator' && host.edits === 'never') ? 'read_only' : actor.permissions;
+    const push = actor.push && role !== 'helper';
     return {
       adapter,
+      push,
       launch: buildLaunch({
         actor,
+        push,
         adapter,
         adapterDef: g.adapters[adapter],
         level: item?.autonomy ?? g.autonomy.default,
@@ -116,7 +110,7 @@ export class Hub {
         prompt: [base.trim(), intro, extraPrompt ?? ''].filter(Boolean).join('\n\n'),
         resume,
         home: this.e.home,
-        env: this.e.baseEnv(item, sid, true),
+        env: this.e.baseEnv(item, sid, true, { push: actor.push && role !== 'helper', keep: actor.keep_env }),
         disallowed: g.security.agent_disallowed_commands,
         mockFile: actor.mock,
         role,
@@ -147,9 +141,9 @@ export class Hub {
       await this.hibernate(victim.id);
     }
     const prev = this.e.store.session(sid);
-    const { adapter, launch, permissions } = this.hostLaunch('coordinator', host, item, sid, wake ? (prev?.agent_session ?? null) : null);
+    const { adapter, launch, permissions, push } = this.hostLaunch('coordinator', host, item, sid, wake ? (prev?.agent_session ?? null) : null);
     this.e.spawnSession(
-      { id: sid, item_id: itemId, role: 'coordinator', name: 'coordinator', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) } },
+      { id: sid, item_id: itemId, role: 'coordinator', name: 'coordinator', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions, push, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) } },
       launch.argv,
       item.workspace ?? this.e.home,
       launch.env,
@@ -158,21 +152,6 @@ export class Hub {
     this.watchCrash(sid);
   }
 
-  async startGlobal(wake = false): Promise<void> {
-    const g = this.e.global();
-    const host = g.global;
-    if (!host || this.e.sessions.get('global')) return;
-    const prev = this.e.store.session('global');
-    const { adapter, launch, permissions } = this.hostLaunch('global', host, null, 'global', wake ? (prev?.agent_session ?? null) : null);
-    this.e.spawnSession(
-      { id: 'global', item_id: null, role: 'global', name: 'global', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) } },
-      launch.argv,
-      this.e.home,
-      launch.env,
-      wake,
-    );
-    this.watchCrash('global');
-  }
 
   private markHibernated(sid: string, itemId: number) {
     const row = this.e.store.session(sid);
@@ -214,8 +193,7 @@ export class Hub {
       this.e.store.patchSession(sid, { state: 'crashed' });
       if (recent.length > 3) return this.e.changed(row.item_id ?? undefined);
       setTimeout(() => {
-        if (row.role === 'global') void this.startGlobal(true);
-        else if (row.item_id) void this.startCoordinator(row.item_id, true);
+        if (row.item_id) void this.startCoordinator(row.item_id, true);
       }, 1000).unref();
     });
   }
@@ -232,8 +210,7 @@ export class Hub {
   async wake(sid: string) {
     const row = this.e.store.session(sid);
     if (!row || this.e.sessions.get(sid)) return;
-    if (row.role === 'global') await this.startGlobal(true);
-    else if (row.role === 'coordinator' && row.item_id) await this.startCoordinator(row.item_id, true);
+    if (row.role === 'coordinator' && row.item_id) await this.startCoordinator(row.item_id, true);
   }
 
   coordinatorDown(item: Item): boolean {
@@ -247,12 +224,10 @@ export class Hub {
   private onEvent(ev: { item: number | null; type: string; data: Record<string, unknown> }) {
     if (ev.item === null) return;
     const host = this.e.global().coordinator;
-    const g = this.e.global().global;
     const item = this.e.store.item(ev.item);
     if (!item) return;
     const text = informText(this.e, item, ev.type, ev.data);
     if (host?.inform.includes(ev.type)) this.queue(this.coordId(ev.item), text, IMPORTANT.includes(ev.type), item.id);
-    if (g?.inform.includes(ev.type) && ['blocked', 'done', 'gate_opened'].includes(ev.type)) this.queue('global', text, false, item.id);
     if (ev.type === 'done' || ev.type === 'dropped' || ev.type === 'cancelled') {
       const grace = host ? this.e.clock.ms(host.final_grace) : 0;
       const t = setTimeout(() => void this.e.sessions.stop(this.coordId(ev.item as number), 2000), grace);
@@ -278,7 +253,7 @@ export class Hub {
     const now = this.e.now();
     for (const [sid, p] of this.pending) {
       const row = this.e.store.session(sid);
-      const host = sid === 'global' ? this.e.global().global : this.e.global().coordinator;
+      const host = this.e.global().coordinator;
       if (!row || !host) {
         this.pending.delete(sid);
         continue;
@@ -299,10 +274,10 @@ export class Hub {
     }
     // hibernate idle, unviewed hosts
     for (const s of this.e.store.sessions()) {
-      if (s.role !== 'coordinator' && s.role !== 'global') continue;
+      if (s.role !== 'coordinator') continue;
       const live = this.e.sessions.get(s.id);
       if (!live || this.viewers.get(s.id) || this.pending.has(s.id)) continue;
-      const host = s.role === 'global' ? this.e.global().global : this.e.global().coordinator;
+      const host = this.e.global().coordinator;
       if (host && now - Math.max(live.lastOutputAt, live.lastInputAt) > this.e.clock.ms(host.hibernate_after)) void this.hibernate(s.id);
     }
     // child questions: relay to the person after relay_timeout or when the coordinator is down
@@ -354,13 +329,9 @@ export class Hub {
   // ------------------------------------------------------------ tools (AGT-7)
 
   private itemArg(row: SessionRow, arg: unknown): Item {
-    if (row.role !== 'global') {
-      if (row.item_id === null) throw new OpError(400, 'this session has no item');
-      if (arg !== undefined && parseItemId(String(arg)) !== row.item_id) throw new OpError(403, 'this session can only act on its own item');
-      return this.e.mustItem(row.item_id);
-    }
-    if (arg === undefined) throw new OpError(400, 'item is required');
-    return this.e.mustItem(parseItemId(String(arg)));
+    if (row.item_id === null) throw new OpError(400, 'this session has no item');
+    if (arg !== undefined && parseItemId(String(arg)) !== row.item_id) throw new OpError(403, 'this session can only act on its own item');
+    return this.e.mustItem(row.item_id);
   }
 
   describe(item: Item) {
@@ -506,11 +477,6 @@ export class Hub {
       }
       case 'wf_item':
         return this.describe(this.itemArg(row, args.item));
-      case 'wf_items':
-        return e.store
-          .items()
-          .map((i) => ({ ...sectionOf(e, i, this.coordinatorDown(i)), id: `WI-${i.id}`, name: i.name, stage: i.stage, status: i.status }))
-          .filter((i) => !args.section || i.section === args.section);
       case 'wf_message': {
         const item = row.item_id ? e.mustItem(row.item_id) : this.itemArg(row, args.item);
         const to = String(args.to ?? '');
@@ -550,17 +516,6 @@ export class Hub {
         const item = this.itemArg(row, undefined);
         return this.spawnHelper(row, item, String(args.prompt ?? ''), null);
       }
-      case 'wf_create': {
-        this.countOwnAction(row, null, 'create', true);
-        const input: CreateInput = args.line ? { ...parseLine(String(args.line), e.global().autonomy.levels) } : { title: String(args.title ?? ''), key: args.key as string | undefined, autonomy: args.autonomy as string | undefined };
-        const it = e.create(input);
-        return { id: `WI-${it.id}`, name: it.name };
-      }
-      case 'wf_load':
-        this.countOwnAction(row, null, 'load', true);
-        return loadSource(e, String(args.source), { repo: args.repo as string | undefined });
-      case 'wf_reload':
-        return e.reload();
       case 'wf_can_edit':
         return this.canEdit(row, args);
     }
@@ -595,11 +550,14 @@ export class Hub {
     const tool = String(args.tool ?? '');
     const command = String(args.command ?? '');
     if (tool === 'Bash' && command) {
-      const deny = [...REMOTE_COMMANDS, ...this.e.global().security.agent_disallowed_commands];
+      const push = row.flags.push === true;
+      const deny = [...remoteDenied(push), ...this.e.global().security.agent_disallowed_commands];
       const words = command.split(/[;&|()\s]+/).filter(Boolean);
       const bad = words.find((w) => deny.includes(w.split('/').pop() as string));
       if (bad) return { allow: false, reason: `wf: '${bad}' is not allowed for agents` };
-      if (/\bgit\s+(push|fetch|clone|pull)\b/.test(command)) return { allow: false, reason: 'wf: agents never push, fetch, pull or clone' };
+      if (/\bgit\s+clone\b/.test(command)) return { allow: false, reason: 'wf: agents never clone' };
+      if (!push && /\bgit\s+(push|fetch|pull)\b/.test(command))
+        return { allow: false, reason: 'wf: this agent may not push, fetch or pull (give its actor push: true to allow it)' };
     }
     const editing = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool);
     if (!editing) return { allow: true };
@@ -614,7 +572,7 @@ export class Hub {
   }
 
   private countOwnAction(row: SessionRow, item: number | null, action: string, own: boolean) {
-    const host = row.role === 'global' ? this.e.global().global : this.e.global().coordinator;
+    const host = this.e.global().coordinator;
     if (own && host) {
       if (!host.own_initiative) throw new OpError(403, 'own_initiative is off for this agent');
       const n = this.e.store.agentActionsSince(row.id, this.e.now() - 3_600_000);

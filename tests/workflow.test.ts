@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadWorkflowText } from '../src/config/load.ts';
+import type { AgentActor, ScriptActor } from '../src/config/types.ts';
 import { computeName } from '../src/engine/context.ts';
 import { parseDuration } from '../src/util/duration.ts';
 import { tmpHome, wf } from './helpers.ts';
@@ -22,6 +23,21 @@ test('workflow: required keys are reported', () => {
 
 test('workflow: unknown top-level key is an error', () => {
   assert.match(msgs(wf(`${ACTORS}stages: [{ id: a }]\nfrobnicate: 1\n`)), /E101 frobnicate: unknown top-level key/);
+});
+
+test('workflow: autonomy levels carry descriptions and passes', () => {
+  const y = wf(`${ACTORS}autonomy:\n  levels:\n    a1: { description: owner approves }\n    a2: { passes: [G1] }\n    a3: { passes: '*' }\nstages: [{ id: a, gate: [{ approval: { id: G1 } }] }]\n`);
+  const w = load(y).workflow;
+  assert.deepEqual(w?.autonomy.levels, ['a1', 'a2', 'a3']);
+  assert.equal(w?.autonomy.defs.a1.description, 'owner approves');
+  assert.deepEqual(w?.autonomy.defs.a2.passes, ['G1']);
+  assert.equal(w?.autonomy.defs.a3.passes, '*');
+  assert.deepEqual(load(wf(`${ACTORS}autonomy: { levels: [x, y] }\nstages: [{ id: a }]\n`)).workflow?.autonomy.defs.y, { passes: [] });
+  assert.match(msgs(y.replace('passes: [G1]', 'passes: [G9]')), /E104 .*'G9' is not an approval id/);
+});
+
+test('workflow: global key points to the CLI', () => {
+  assert.match(msgs(wf(`${ACTORS}stages: [{ id: a }]\nglobal: { actor: agent }\n`)), /E101 global: the global agent was removed.*wf guide/);
 });
 
 test('workflow: version 1 file loads through the shim', () => {
@@ -65,8 +81,12 @@ test('workflow: actor kind follows its keys', () => {
   assert.match(msgs(wf(`actors:\n  agent: { adapter: mock }\n  odd: { description: x }\nstages: [{ id: a }]\n`)), /cannot tell the actor kind/);
 });
 
-test('workflow: allow_push true is rejected', () => {
-  assert.match(msgs(wf(`${ACTORS}security: { allow_push: true }\nstages: [{ id: a, steps: [{ id: s, actor: sh }] }]\n`)), /E108 .*allow_push/);
+test('workflow: security allow_push points to actor push', () => {
+  assert.match(msgs(wf(`${ACTORS}security: { allow_push: true }\nstages: [{ id: a, steps: [{ id: s, actor: sh }] }]\n`)), /E108 .*push: true/);
+  const w = load(wf(`actors:\n  agent: { adapter: mock, push: true, keep_env: [GH_TOKEN] }\n  sh: { run: "true", push: true }\nstages: [{ id: a }]\n`)).workflow;
+  assert.equal((w?.actors.agent as AgentActor).push, true);
+  assert.deepEqual((w?.actors.agent as AgentActor).keep_env, ['GH_TOKEN']);
+  assert.equal((w?.actors.sh as ScriptActor).push, true);
 });
 
 test('workflow: defaults fill limits', () => {
@@ -90,7 +110,7 @@ test('workflow: step needs exactly one runner', () => {
 });
 
 test('workflow: agent step needs a session context', () => {
-  const y = `version: 2\nname: t\nsources: { m: { kind: manual } }\n${ACTORS}coordinator: { actor: agent }\nglobal: { actor: agent }\nstages:\n  - id: a\n    steps: [{ id: s, actor: agent, prompt: prompts/p.md }]\n`;
+  const y = `version: 2\nname: t\nsources: { m: { kind: manual } }\n${ACTORS}coordinator: { actor: agent }\nstages:\n  - id: a\n    steps: [{ id: s, actor: agent, prompt: prompts/p.md }]\n`;
   assert.match(msgs(y), /needs session.context/);
   assert.ok(load(y.replace('prompt: prompts/p.md', 'prompt: prompts/p.md, session: { context: continue }')).workflow);
 });

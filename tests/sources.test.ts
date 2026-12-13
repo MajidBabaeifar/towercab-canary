@@ -20,7 +20,6 @@ actors:
   hold: { run: "sleep 30" }
 defaults: { session: { context: fresh }, workspace: none }
 coordinator: { actor: agent }
-global: { actor: agent }
 stages: [{ id: a, steps: [{ id: x, actor: hold }] }]
 `;
 const FILES = {

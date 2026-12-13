@@ -185,7 +185,10 @@ export class WfServer {
     if (a === 'sessions' && b) {
       const row = e.store.session(b);
       if (!row) throw new OpError(404, `no session ${b}`);
-      if (c === 'replay' && method === 'GET') return { data: e.sessions.replay(row.log) };
+      if (c === 'replay' && method === 'GET') {
+        const live = e.sessions.get(b);
+        return { data: e.sessions.replay(row.log), live: !!live, cols: live?.cols ?? 120, rows: live?.rows ?? 32 };
+      }
       if (c === 'send' && method === 'POST') {
         const text = String(body.text ?? '') + (body.submit === false ? '' : '\r');
         if (!this.hub.personInput(b, text)) {
@@ -261,13 +264,11 @@ export class WfServer {
     const e = this.e;
     const rows = this.items();
     const sections = (Object.keys(SECTION_TITLES) as Section[]).map((k) => ({ id: k, title: SECTION_TITLES[k], items: rows.filter((r) => r.section === k) }));
-    const g = e.store.session('global');
     // oldest first in Your move; newest first in Done
     for (const sec of sections) sec.items.sort((a, b) => (sec.id === 'done' ? b.updated_at - a.updated_at : a.entered_at - b.entered_at));
     return {
-      workflow: e.latest ? { name: e.latest.wf.name, version: e.latest.id, levels: e.latest.wf.autonomy.levels } : null,
+      workflow: e.latest ? { name: e.latest.wf.name, version: e.latest.id, levels: e.latest.wf.autonomy.levels, level_notes: Object.fromEntries(Object.entries(e.latest.wf.autonomy.defs).map(([k, d]) => [k, d.description ?? ''])) } : null,
       invalid: e.invalid?.map(formatDiagnostic) ?? null,
-      global: g ? this.hub.sessionView(g) : null,
       counts: { working: rows.filter((r) => r.section === 'agent_working').length },
       sections,
       your_move: sections[0].items.length,
@@ -314,7 +315,7 @@ export class WfServer {
         st.ro = !!m.ro || !row.interactive;
         this.hub.viewers.set(m.session, (this.hub.viewers.get(m.session) ?? 0) + 1);
         send(ws, { t: 'replay', session: m.session, data: this.e.sessions.replay(row.log), ro: st.ro, live: !!this.e.sessions.get(m.session), view: this.hub.sessionView(row) });
-        if (!this.e.sessions.get(m.session) && (row.role === 'coordinator' || row.role === 'global')) void this.hub.wake(m.session);
+        if (!this.e.sessions.get(m.session) && row.role === 'coordinator') void this.hub.wake(m.session);
       } else if (m.t === 'detach') detach();
       else if (m.t === 'input' && st.attached && !st.ro && typeof m.data === 'string') this.hub.personInput(st.attached, m.data);
       else if (m.t === 'resize' && st.attached && m.cols && m.rows) this.e.sessions.get(st.attached)?.resize(m.cols, m.rows);
