@@ -1,17 +1,23 @@
 # tcb
 
-tcb is a local workflow manager for AI-assisted software delivery. A YAML file defines the stages a
-work item goes through; tcb runs the agents, scripts and person decisions for each item and shows
-everything in a desktop app (or a browser page). It also runs headless: any shell or Claude Code
-session can see and steer it with the `tcb` command.
+tcb is a general builder of AI-native workflows. You write your own flow in one YAML file: the
+stages a task goes through, which AI agents, scripts and people do each step, and where it waits
+for you. tcb runs it, comes to you only when it needs you, and lets you open any task to see its
+stages and its agents' live terminals. It runs in a desktop app or headless, so any shell or Claude
+Code session can drive it with the `tcb` command.
 
-It runs locally for one person: the server binds to 127.0.0.1 and needs a per-launch token. Agents
-cannot push, fetch or call remote tools, except the actors the workflow file marks with
-`push: true`, which may push and use `gh` so a flow can take a pull request to merged. MIT licence.
-Needs Node ≥ 24.
+It runs on one machine for one person. By default agents cannot push, use the network or see
+secrets; the flow file opens each of these per agent, up to fully open. tcb gets repositories from
+GitHub itself (using your `gh` sign-in) and gives every task its own worktree. A ticket that lacks
+what the flow needs is interviewed first. MIT licence. Needs Node ≥ 24.
 
-This repository used to hold Towercab. It now starts from the tcb spec as the base; Towercab's
-features come back one at a time, each as new spec rows in [`specs/`](specs/README.md).
+## tcb and your flow
+
+tcb is the engine; each user brings the work: their flow file, the prompts and scripts their steps
+run, and plugins that bring in tickets from their tracker. tcb ships no tracker and no house flow of
+its own. [`examples/delivery/`](examples/delivery) is a demo flow to learn from; your own flow
+belongs in your own repository. [`specs/README.md`](specs/README.md) says how to tell which side a
+change belongs to.
 
 ## Try it
 
@@ -40,7 +46,6 @@ tcb --home examples/delivery load tracker         # loads the 23 demo tickets (4
 - `--home` is the folder with the workflow file; tcb keeps its database, logs and worktrees in
   its `run/` folder. To start over: stop, delete `run/`, and run `make-demo-repo.mjs` again.
 - `tcb validate` checks a workflow file without starting a server.
-- `examples/github/` is a flow that builds, reviews, opens a pull request, follows CI and merges.
 
 ## Headless, and from a Claude session
 
@@ -61,6 +66,8 @@ ask it to.
 | Gate | Conditions after the steps: check, verdict, any, approval. |
 | Coordinator | One supervising agent per item. Across items you use the CLI (or a Claude session using it). |
 | Autonomy level | Defined in the file with a description and the approvals it passes on its own. |
+| Needs, interview | What a stage needs from a ticket; tcb's interview asks for anything missing before work starts. |
+| Repository | A name from the flow, `github:owner/name`, or a folder. tcb clones remotes into its cache and fetches before each task. |
 
 Every item sits in one section of the sidebar, which says who has to act: 🫵 Your move,
 🤖 Agent working, 💤 Waiting or ✅ Done. The full behaviour is in [`specs/`](specs/README.md).
@@ -69,7 +76,7 @@ Every item sits in one section of the sidebar, which says who has to act: 🫵 Y
 
 - `src/config/`: reading and validating `workflow.yaml` (errors carry `file:line:col`).
 - `src/engine/`: the engine (stages, steps, gates, edges), operator actions and sections, sources,
-  the coordinator hub and its MCP tools.
+  the coordinator hub and its MCP tools. `src/repos.ts`: repositories, hosts and the clone cache.
 - `src/server/`: the local HTTP + WebSocket API. `src/cli/`: the `tcb` command. `ui/`: the Preact page.
   `desktop/`: the Electron window of `tcb app`.
 - `examples/delivery/`: spec, plan and build with verifier loops and person gates G1–G3.

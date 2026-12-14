@@ -1313,6 +1313,8 @@ export class Engine extends EventEmitter {
   progress(item: Item): { phase: string; state: 'done' | 'current' | 'todo'; gate: boolean }[] {
     const wf = this.flow(item.version_id);
     const line = this.line(item).map((s) => wf.stages[s]).filter((s) => s.progress === 'show');
+    // ENG-16: an interviewed item shows the interview as its first phase
+    if (wf.stages[INTERVIEW_STAGE] && (item.stage === INTERVIEW_STAGE || this.store.visits(item.id, INTERVIEW_STAGE) > 0)) line.unshift(wf.stages[INTERVIEW_STAGE]);
     const phases: { phase: string; stages: StageDef[] }[] = [];
     for (const s of line) {
       const last = phases.at(-1);
