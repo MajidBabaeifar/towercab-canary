@@ -5,8 +5,8 @@ Prefix: SAF
 
 ## Purpose
 
-tcb runs on one machine for one person. Its agents cannot reach out or push, except the actors the
-workflow file allows to push (SAF-5).
+tcb runs on one machine for one person. By default its agents cannot push, reach the network or see
+secrets; the flow file opens each of these per actor or for all of them (SAF-5, SAF-6).
 
 ## Requirements
 
@@ -31,7 +31,8 @@ No session can push unless its actor has `push: true` (SAF-5).
 
 ### SAF-3 · No remote tools, no secrets
 
-Agents cannot run remote tools and do not see secret environment variables.
+By default agents cannot run remote tools and do not see secret environment variables (SAF-6 can
+open both).
 
 - Denied commands for agents: glab, gh, curl, wget, ssh, scp, rsync, nc, ncat, telnet, ftp, sftp,
   plus `security.agent_disallowed_commands`: in Claude Code's deny list and checked again by the
@@ -65,3 +66,17 @@ can open the pull request, follow CI and merge on its own.
 - `keep_env` names are passed through even when `env_deny` matches them, so `GH_TOKEN` can reach
   `gh`. Other actors still see no secrets.
 - Verified by: `security: a push actor can push and use gh`, `security: other actors still cannot push`
+
+### SAF-6 · What each agent may reach
+
+The flow file decides, per actor, whether it may push, use the network and see secrets, and can
+open all three for every actor at once.
+
+- `security.agent_access: {push, network, secrets}` (each false by default) applies to every agent
+  and script actor; an actor's own `push`, `network` or `secrets` key wins over it.
+- `network: true`: none of the remote tools (SAF-3) nor WebFetch are denied, and `git fetch`,
+  `git pull` and `git clone` are allowed. Pushing still needs `push`.
+- `secrets: true`: `env_deny` is not applied, so the actor sees every variable tcb was started with.
+- Session rows carry `flags.push` and `flags.network`; the PreToolUse hook checks them.
+- Verified by: `security: a network actor can use remote tools`,
+  `security: agent_access opens every actor`, `security: a secrets actor sees secret variables`

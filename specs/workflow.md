@@ -16,7 +16,7 @@ The file has a fixed set of top-level keys, and a few of them are required.
 
 - Keys: `version` (1 or 2), `name`, `description`, `templates`, `variables`, `sources`, `actors`,
   `adapters`, `autonomy`, `limits`, `security`, `defaults`, `workflows`, `coordinator`, `naming`,
-  `stages`. Unknown keys are errors; `global` (the removed global agent) is an error that points to
+  `stages`, `repos`, `hosts`, `interview`. Unknown keys are errors; `global` (the removed global agent) is an error that points to
   the CLI (CLI-3).
 - Required: `version`, `name`, at least one actor, one source and one stage. Version 2 also requires
   `coordinator`.
@@ -64,10 +64,11 @@ A source is where items come from.
 An actor is who runs a step, and its kind follows from its keys.
 
 - `agent`: adapter, model, `permissions` (read_only | edit | auto), args, `per_level`, command,
-  mock, writes, env, `push`, `keep_env`.
-- `script`: `run`, `timeout` (default PT30M), `idempotent`, writes, env, `push`.
-- `push: true` lets the actor's sessions reach the git remote and GitHub (SAF-5); `keep_env` lists
-  variables that `env_deny` would otherwise remove (for example `GH_TOKEN`).
+  mock, writes, env, `push`, `network`, `secrets`, `keep_env`.
+- `script`: `run`, `timeout` (default PT30M), `idempotent`, writes, env, `push`, `network`, `secrets`.
+- `push`, `network` and `secrets` say what the actor may reach (SAF-5, SAF-6); left out, they come
+  from `security.agent_access`. `keep_env` lists variables that `env_deny` would otherwise remove
+  (for example `GH_TOKEN`).
 - `human`: `human: true`, description.
 - `adapters.<id>`: command, extra_args, env, prompt_patterns.
 - Verified by: `workflow: actor kind follows its keys`
@@ -79,7 +80,7 @@ Global settings steer autonomy levels, concurrency, safety and fallbacks.
 - `autonomy`: `levels` (lowest first, WF-16), `default`, `raise_after_start: allow|refuse`.
 - `limits`: `max_running_sessions` (4), `max_live_coordinators` (8).
 - `security`: `unsafe_agent_args: refuse|allow`, `env_deny` (globs), `agent_disallowed_commands`,
-  `pretrust_workspaces`. `security.allow_push` is an error (E108) that says pushing is set per
+  `pretrust_workspaces`, `agent_access` (SAF-6). `security.allow_push` is an error (E108) that says pushing is set per
   actor with `push: true`.
 - `defaults`: session, retries, timeouts, visit caps, workspace, repo/base branch, shell and lint
   rules, `person_quiet` (PT60S), `output_nudges` (2).
@@ -98,7 +99,7 @@ An item takes the first workflow (route) whose condition is true.
 A stage runs its steps, then its gate, then follows an edge.
 
 - Keys: `id`, `title`, `phase` (default title), `description`, `progress: show|hide`, `steps`,
-  `gate`, `on`, `max_visits`, `on_exhausted`. Stages are a library: each workflow lists which ones
+  `gate`, `on`, `max_visits`, `on_exhausted`, `needs` (ENG-16). Stages are a library: each workflow lists which ones
   are on its line.
 - Verified by: `workflow: route naming an unknown stage is an error`
 
@@ -184,6 +185,19 @@ own, so one place says what an item at that level is trusted with.
 - Verified by: `workflow: autonomy levels carry descriptions and passes`,
   `engine: an approval the level passes is decided without waiting`,
   `engine: an escalated item waits even when its level passes the approval`
+
+### WF-17 · Repositories, hosts and the interview
+
+The file can name the repositories its items work on, the git hosts they come from, and how the
+interview runs.
+
+- `repos.<name>`: `{remote: <host>:<owner>/<name>}` or `{path: <folder>}`, plus `base_branch`
+  (REPO-1). `hosts.<id>`: `{kind: github, url}` (REPO-2); any other kind is refused (E111).
+- `interview`: `actor` (an agent; default the coordinator's actor), `prompt` (the flow's own
+  instructions, added to tcb's), `max_visits` (3). A stage with `needs` and no interview actor at
+  all is an error (E102).
+- Verified by: `workflow: repos and hosts are read`, `workflow: unknown host kind is refused`,
+  `workflow: needs without an interview actor is an error`
 
 ## Out of scope
 
