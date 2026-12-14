@@ -5,7 +5,7 @@ import type { AgentActor } from '../src/config/types.ts';
 import { boot, tmpHome, until, wf } from './helpers.ts';
 
 const actor = (o: Partial<AgentActor> = {}): AgentActor => ({ id: 'a', kind: 'agent', adapter: 'claude', permissions: 'edit', args: [], per_level: {}, env: {}, push: false, keep_env: [], ...o });
-const base = { level: 'a2', prompt: 'do it', home: '/h', env: { TC_URL: 'http://127.0.0.1:1', TC_TOKEN: 't', TC_SESSION: 's1' }, disallowed: ['kubectl'], role: 'step' };
+const base = { level: 'a2', prompt: 'do it', home: '/h', env: { TCB_URL: 'http://127.0.0.1:1', TCB_TOKEN: 't', TCB_SESSION: 's1' }, disallowed: ['kubectl'], role: 'step' };
 
 test('adapters: mock agent submits outputs', async () => {
   const b = await boot(
@@ -39,10 +39,10 @@ test('adapters: claude argv carries permission mode and mcp config', () => {
   assert.equal(at('--model'), 'opus');
   assert.equal(at('--permission-mode'), 'bypassPermissions');
   const mcp = JSON.parse(at('--mcp-config'));
-  assert.deepEqual(mcp.mcpServers.tc.args.slice(-1), ['mcp']);
-  assert.equal(mcp.mcpServers.tc.env.TC_SESSION, 's1');
+  assert.deepEqual(mcp.mcpServers.tcb.args.slice(-1), ['mcp']);
+  assert.equal(mcp.mcpServers.tcb.env.TCB_SESSION, 's1');
   const settings = JSON.parse(at('--settings'));
-  assert.deepEqual(settings.permissions.allow, ['mcp__tc']);
+  assert.deepEqual(settings.permissions.allow, ['mcp__tcb']);
   assert.ok(settings.permissions.deny.includes('Bash(gh:*)'));
   assert.ok(settings.permissions.deny.includes('Bash(kubectl:*)'));
   assert.ok(settings.permissions.deny.includes('Bash(git push:*)'));

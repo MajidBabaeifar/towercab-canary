@@ -16,32 +16,32 @@ const MAX_HELPERS = 2;
 const IDLE_MS = 1500;
 
 export const TOOLS_BY_ROLE: Record<string, string[]> = {
-  step: ['tc_context', 'tc_submit', 'tc_message', 'tc_ask'],
-  coordinator: ['tc_context', 'tc_item', 'tc_op', 'tc_ask', 'tc_propose', 'tc_spawn', 'tc_message'],
-  helper: ['tc_context', 'tc_item'],
+  step: ['tcb_context', 'tcb_submit', 'tcb_message', 'tcb_ask'],
+  coordinator: ['tcb_context', 'tcb_item', 'tcb_op', 'tcb_ask', 'tcb_propose', 'tcb_spawn', 'tcb_message'],
+  helper: ['tcb_context', 'tcb_item'],
 };
 
 export const TOOL_DOCS: Record<string, { description: string; properties: Record<string, unknown>; required?: string[] }> = {
-  tc_context: { description: 'Read the item, stage, step, inputs, required outputs and outcomes for this session.', properties: {} },
-  tc_submit: {
+  tcb_context: { description: 'Read the item, stage, step, inputs, required outputs and outcomes for this session.', properties: {} },
+  tcb_submit: {
     description: 'Finish the step: submit the declared outputs (JSON values) and, if the step has outcomes, one outcome.',
     properties: { outputs: { type: 'object' }, outcome: { type: 'string' } },
   },
-  tc_message: { description: "Type a message into another session of this item ('coordinator', a step id or a session id).", properties: { to: { type: 'string' }, text: { type: 'string' } }, required: ['to', 'text'] },
-  tc_ask: { description: 'Ask a question: a step agent asks the coordinator; the coordinator asks the owner.', properties: { question: { type: 'string' }, item: { type: 'string' } }, required: ['question'] },
-  tc_item: { description: 'Read an item: route, stage, steps, open decisions, sessions, trail.', properties: { item: { type: 'string' } } },
-  tc_op: {
+  tcb_message: { description: "Type a message into another session of this item ('coordinator', a step id or a session id).", properties: { to: { type: 'string' }, text: { type: 'string' } }, required: ['to', 'text'] },
+  tcb_ask: { description: 'Ask a question: a step agent asks the coordinator; the coordinator asks the owner.', properties: { question: { type: 'string' }, item: { type: 'string' } }, required: ['question'] },
+  tcb_item: { description: 'Read an item: route, stage, steps, open decisions, sessions, trail.', properties: { item: { type: 'string' } } },
+  tcb_op: {
     description:
       "Run an operator action on an item (resume, goto, rerun, start, force, set_autonomy, reroute, cancel, stop, note, ask, ask_clear, name, escalate, standing_order, standing_order_clear). Beyond read/note/rename/escalate/rerun-failed/lower-autonomy you must pass owner_quote: the owner's recent words asking for it; otherwise it becomes a proposal.",
     properties: { item: { type: 'string' }, action: { type: 'string' }, args: { type: 'array', items: { type: 'string' } }, opts: { type: 'object' }, reason: { type: 'string' }, owner_quote: { type: 'string' } },
     required: ['action', 'reason'],
   },
-  tc_propose: {
+  tcb_propose: {
     description: 'Propose an operator action for the owner to confirm.',
     properties: { item: { type: 'string' }, action: { type: 'string' }, args: { type: 'array', items: { type: 'string' } }, opts: { type: 'object' }, reason: { type: 'string' } },
     required: ['action', 'reason'],
   },
-  tc_spawn: { description: 'Start a read-only helper session for this item (at most 2).', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
+  tcb_spawn: { description: 'Start a read-only helper session for this item (at most 2).', properties: { prompt: { type: 'string' } }, required: ['prompt'] },
 };
 
 interface Pending {
@@ -94,7 +94,7 @@ export class Hub {
     const intro =
       role === 'helper'
         ? `You are a read-only helper for ${item?.name}. Answer and report; do not edit files.`
-        : `You coordinate ${item?.name} (WI-${item?.id}). tc informs you of events; use the tc_* tools.`;
+        : `You coordinate ${item?.name} (WI-${item?.id}). tcb informs you of events; use the tcb_* tools.`;
     const permissions = role === 'helper' || (role === 'coordinator' && host.edits === 'never') ? 'read_only' : actor.permissions;
     const push = actor.push && role !== 'helper';
     return {
@@ -239,9 +239,9 @@ export class Hub {
 
   queue(sid: string, text: string, important: boolean, item?: number) {
     const p = this.pending.get(sid) ?? { events: [], firstAt: this.e.now(), important: false };
-    // one line per item: "[tc] WI-2 title: a · b"
+    // one line per item: "[tcb] WI-2 title: a · b"
     const it = item !== undefined ? this.e.store.item(item) : undefined;
-    const prefix = it ? `[tc] WI-${it.id} ${it.title}: ` : '';
+    const prefix = it ? `[tcb] WI-${it.id} ${it.title}: ` : '';
     const i = prefix ? p.events.findIndex((x) => x.startsWith(prefix)) : -1;
     if (i >= 0) p.events[i] = `${p.events[i]} · ${text}`;
     else p.events.push(it ? informLine(it, [text]) : text);
@@ -436,10 +436,10 @@ export class Hub {
     const row = this.e.store.session(sid);
     if (!row) throw new OpError(403, `unknown session '${sid}'`);
     const role = row.role === 'step' ? 'step' : row.role;
-    if (!TOOLS_BY_ROLE[role]?.includes(name) && name !== 'tc_can_edit') throw new OpError(403, `${role} sessions cannot use ${name}`);
+    if (!TOOLS_BY_ROLE[role]?.includes(name) && name !== 'tcb_can_edit') throw new OpError(403, `${role} sessions cannot use ${name}`);
     const e = this.e;
     switch (name) {
-      case 'tc_context': {
+      case 'tcb_context': {
         const item = this.itemArg(row, undefined);
         if (row.role !== 'step') return { item: this.describe(item) };
         const run = e.store.stepRun(row.step_run as number);
@@ -466,18 +466,18 @@ export class Hub {
           mock: e.mode === 'mock' || row.adapter === 'mock' ? mockField : undefined,
         };
       }
-      case 'tc_submit': {
+      case 'tcb_submit': {
         const h = e.submitters.get(sid);
         if (!h) return { ok: false, message: 'this step is not waiting for a submission', retry_after_ms: 200 };
         try {
           return h({ outputs: args.outputs as Record<string, unknown>, outcome: args.outcome as string | undefined });
         } catch (err) {
-          return { ok: false, message: `tc could not check the submission: ${(err as Error).message}` };
+          return { ok: false, message: `tcb could not check the submission: ${(err as Error).message}` };
         }
       }
-      case 'tc_item':
+      case 'tcb_item':
         return this.describe(this.itemArg(row, args.item));
-      case 'tc_message': {
+      case 'tcb_message': {
         const item = row.item_id ? e.mustItem(row.item_id) : this.itemArg(row, args.item);
         const to = String(args.to ?? '');
         const target = this.resolveTarget(item, to);
@@ -495,7 +495,7 @@ export class Hub {
         e.changed(item.id);
         return { ok: true };
       }
-      case 'tc_ask': {
+      case 'tcb_ask': {
         const item = row.item_id ? e.mustItem(row.item_id) : this.itemArg(row, args.item);
         const q = String(args.question ?? '');
         if (row.role === 'step') {
@@ -508,15 +508,15 @@ export class Hub {
         await runOp(e, item.id, { action: 'ask', args: [q], reason: 'agent asks the owner', by: sid });
         return { ok: true };
       }
-      case 'tc_op':
+      case 'tcb_op':
         return this.agentOp(row, args, false);
-      case 'tc_propose':
+      case 'tcb_propose':
         return this.agentOp(row, args, true);
-      case 'tc_spawn': {
+      case 'tcb_spawn': {
         const item = this.itemArg(row, undefined);
         return this.spawnHelper(row, item, String(args.prompt ?? ''), null);
       }
-      case 'tc_can_edit':
+      case 'tcb_can_edit':
         return this.canEdit(row, args);
     }
     throw new OpError(400, `unknown tool ${name}`);
@@ -554,19 +554,19 @@ export class Hub {
       const deny = [...remoteDenied(push), ...this.e.global().security.agent_disallowed_commands];
       const words = command.split(/[;&|()\s]+/).filter(Boolean);
       const bad = words.find((w) => deny.includes(w.split('/').pop() as string));
-      if (bad) return { allow: false, reason: `tc: '${bad}' is not allowed for agents` };
-      if (/\bgit\s+clone\b/.test(command)) return { allow: false, reason: 'tc: agents never clone' };
+      if (bad) return { allow: false, reason: `tcb: '${bad}' is not allowed for agents` };
+      if (/\bgit\s+clone\b/.test(command)) return { allow: false, reason: 'tcb: agents never clone' };
       if (!push && /\bgit\s+(push|fetch|pull)\b/.test(command))
-        return { allow: false, reason: 'tc: this agent may not push, fetch or pull (give its actor push: true to allow it)' };
+        return { allow: false, reason: 'tcb: this agent may not push, fetch or pull (give its actor push: true to allow it)' };
     }
     const editing = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool);
     if (!editing) return { allow: true };
-    if (row.role === 'helper' || row.flags.permissions === 'read_only') return { allow: false, reason: 'tc: this session is read-only' };
+    if (row.role === 'helper' || row.flags.permissions === 'read_only') return { allow: false, reason: 'tcb: this session is read-only' };
     if (row.role === 'coordinator') {
       const host = this.e.global().coordinator;
-      if (host?.edits === 'never') return { allow: false, reason: 'tc: the coordinator does not edit (edits: never)' };
+      if (host?.edits === 'never') return { allow: false, reason: 'tcb: the coordinator does not edit (edits: never)' };
       const writer = this.e.store.sessions(row.item_id).find((s) => s.role === 'step' && this.e.sessions.get(s.id) && s.flags.permissions !== 'read_only');
-      if (writer) return { allow: false, reason: `tc: ${writer.name} is writing; wait until it finishes` };
+      if (writer) return { allow: false, reason: `tcb: ${writer.name} is writing; wait until it finishes` };
     }
     return { allow: true };
   }

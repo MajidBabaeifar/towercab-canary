@@ -1,8 +1,8 @@
 // Prints `pass` or `red` once the checks of this branch's pull request finish; nothing while they run.
 import { execFileSync } from 'node:child_process';
 
-const branch = process.env.TC_BRANCH;
-const cwd = process.env.TC_WORKSPACE || undefined;
+const branch = process.env.TCB_BRANCH;
+const cwd = process.env.TCB_WORKSPACE || undefined;
 let checks;
 try {
   checks = JSON.parse(execFileSync('gh', ['pr', 'checks', branch, '--json', 'bucket'], { cwd, encoding: 'utf8' }));

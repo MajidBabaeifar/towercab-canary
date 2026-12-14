@@ -1,7 +1,7 @@
 {
-  "name": "tc",
+  "name": "tcb",
   "version": "0.1.0",
-  "description": "tc: a local workflow manager for AI-assisted software delivery.",
+  "description": "tcb: a local workflow manager for AI-assisted software delivery.",
   "type": "module",
   "license": "MIT",
   "private": true,
@@ -9,7 +9,7 @@
     "node": ">=24"
   },
   "bin": {
-    "tc": "src/cli/tc.ts"
+    "tcb": "src/cli/tcb.ts"
   },
   "scripts": {
     "build": "vite build",

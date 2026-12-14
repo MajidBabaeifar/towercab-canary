@@ -4,10 +4,10 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const home = process.env.TC_HOME ?? process.cwd();
-export const mode = process.env.TC_MODE ?? 'real';
-export const item = process.env.TC_ITEM ?? 'WI-0';
-export const fields = JSON.parse(process.env.TC_ITEM_FIELDS ?? '{}');
+export const home = process.env.TCB_HOME ?? process.cwd();
+export const mode = process.env.TCB_MODE ?? 'real';
+export const item = process.env.TCB_ITEM ?? 'WI-0';
+export const fields = JSON.parse(process.env.TCB_ITEM_FIELDS ?? '{}');
 
 export function record(name, data) {
   const dir = join(home, 'run', 'records');

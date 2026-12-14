@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { parseLine } from '../src/engine/sources.ts';
 import { tmpHome, until, wf } from './helpers.ts';
 
-const WF = ['--disable-warning=ExperimentalWarning', 'src/cli/tc.ts'];
+const WF = ['--disable-warning=ExperimentalWarning', 'src/cli/tcb.ts'];
 const run = (home: string, ...args: string[]) => spawnSync(process.execPath, [...WF, '--home', home, ...args], { encoding: 'utf8' });
 
 test('cli: create line parses level, key and title', () => {
@@ -26,7 +26,7 @@ test('cli: usage error exits 2', () => {
 test('cli: no server exits 3', () => {
   const r = run(tmpHome(''), 'status');
   assert.equal(r.status, 3);
-  assert.match(r.stderr, /no tc server is running/);
+  assert.match(r.stderr, /no tcb server is running/);
 });
 
 test('cli: serve, create, items and approve end to end', async () => {
@@ -65,7 +65,7 @@ stages:
   }
 });
 
-test('cli: start, wait and stop run tc headless', () => {
+test('cli: start, wait and stop run tcb headless', () => {
   const home = tmpHome(
     wf(`actors:
   agent: { adapter: mock }
@@ -124,9 +124,9 @@ test('cli: skill install writes the guide as a Claude Code skill', () => {
   const dir = tmpHome('');
   const r = run(dir, 'skill', 'install', '--dir', `${dir}/skills`);
   assert.equal(r.status, 0, r.stderr);
-  const text = readFileSync(`${dir}/skills/tc/SKILL.md`, 'utf8');
-  assert.match(text, /^---\nname: tc\ndescription: .+\n---\n/);
-  assert.match(text, /tc items --section your_move/);
+  const text = readFileSync(`${dir}/skills/tcb/SKILL.md`, 'utf8');
+  assert.match(text, /^---\nname: tcb\ndescription: .+\n---\n/);
+  assert.match(text, /tcb items --section your_move/);
   assert.match(text, /Act only on what the person asked for/);
-  assert.match(run(dir, 'guide').stdout, /# Driving tc from the command line/);
+  assert.match(run(dir, 'guide').stdout, /# Driving tcb from the command line/);
 });

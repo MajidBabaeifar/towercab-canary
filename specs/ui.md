@@ -6,7 +6,7 @@ Prefix: UI
 ## Purpose
 
 One screen shows every item, who has to act, and a live terminal of the chosen session. It opens in
-the tc desktop app or in a browser.
+the tcb desktop app or in a browser.
 
 ## Requirements
 
@@ -59,7 +59,7 @@ Each agent of the item has a tab showing its real terminal, which you can type i
   its state glyph. Scripts, checks and polls open from Outputs (or a deep link) as read-only
   replays. When a decision is open the item opens on Outputs, otherwise on the coordinator.
 - The terminal fills the pane. A thin line above it names the session, adapter and permission mode.
-- tc never prints its own text into the terminal: an asleep, crashed or ended session shows an
+- tcb never prints its own text into the terminal: an asleep, crashed or ended session shows an
   overlay bar (with Wake or Restart). Typing wakes a hibernated agent.
 - Verified by: `manual: type in a coordinator terminal`, `manual: wake an asleep coordinator`
 
@@ -75,7 +75,7 @@ Keyboard shortcuts move between items and sessions.
 
 Links open a session directly, and the tab title counts items waiting on you.
 
-- `#/<item>`, `#/<item>/outputs`, `#/<item>/<session>`. Title `(n) tc`.
+- `#/<item>`, `#/<item>/outputs`, `#/<item>/<session>`. Title `(n) tcb`.
 - Verified by: `manual: deep link and title`
 
 ### UI-8 · Outputs
@@ -100,13 +100,13 @@ One glyph vocabulary for items and sessions shows who has to act.
 
 ### UI-10 · Desktop app
 
-`tc app` opens the UI in its own window, where every key reaches the terminal.
+`tcb app` opens the UI in its own window, where every key reaches the terminal.
 
 - An Electron window (`desktop/main.mjs`; `electron` is an optional dependency) around the same
-  page. It starts the server first when none runs (as `tc start`). It has no menu, so keys such as
+  page. It starts the server first when none runs (as `tcb start`). It has no menu, so keys such as
   Ctrl+W, Ctrl+T and Ctrl+R reach the focused terminal instead of a browser.
-- It only shows tc's own local address; any other link opens in the system browser. No Node in the
+- It only shows tcb's own local address; any other link opens in the system browser. No Node in the
   page (context isolation, no node integration).
 - When an item newly needs you, the app shows a system notification (the browser page does too,
   once notifications are allowed).
-- Verified by: `desktop: the window keeps to tc's own address`, `manual: tc app opens and a terminal gets Ctrl+W`
+- Verified by: `desktop: the window keeps to tcb's own address`, `manual: tcb app opens and a terminal gets Ctrl+W`

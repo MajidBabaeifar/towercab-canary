@@ -1,14 +1,14 @@
-// The tc desktop app (UI-10): one window around tc's local page. Started by `tc app`.
+// The tcb desktop app (UI-10): one window around tcb's local page. Started by `tcb app`.
 import { app, BrowserWindow, Menu, session, shell } from 'electron';
 import { isExternalLink, isOwnUrl } from './guard.mjs';
 
-const url = process.argv.find((a) => a.startsWith('--tc-url='))?.slice('--tc-url='.length);
+const url = process.argv.find((a) => a.startsWith('--tcb-url='))?.slice('--tcb-url='.length);
 if (!url || !isOwnUrl(url, url)) {
-  console.error('tc app: start it with `tc app`, which passes the local address');
+  console.error('tcb app: start it with `tcb app`, which passes the local address');
   app.exit(2);
 }
 
-app.setName('tc');
+app.setName('tcb');
 // no menu: Ctrl+W, Ctrl+T, Ctrl+R and the rest reach the focused terminal
 Menu.setApplicationMenu(null);
 
@@ -17,7 +17,7 @@ app.whenReady().then(() => {
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
-    title: 'tc',
+    title: 'tcb',
     backgroundColor: '#0f1115',
     autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },

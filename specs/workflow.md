@@ -6,7 +6,7 @@ Prefix: WF
 ## Purpose
 
 One YAML file, `<home>/workflow.yaml`, says which stages a work item goes through, who runs each
-step, and where the item goes next. tc checks it before using it.
+step, and where the item goes next. tcb checks it before using it.
 
 ## Requirements
 
@@ -43,8 +43,8 @@ Durations, commands and paths follow one set of rules everywhere.
 
 A file can reuse values and blocks instead of repeating them.
 
-- `variables` are read as `${var.x}`; `${TC_HOME}`, `${TC_ITEM}`, `${TC_WORKSPACE}`, `${TC_STAGE}`,
-  `${TC_STEP}` are filled at run time. `templates.<name>` holds a mapping that any mapping in
+- `variables` are read as `${var.x}`; `${TCB_HOME}`, `${TCB_ITEM}`, `${TCB_WORKSPACE}`, `${TCB_STAGE}`,
+  `${TCB_STEP}` are filled at run time. `templates.<name>` holds a mapping that any mapping in
   `stages`, `actors` or `steps` can pull in with `extends: <name>`; the local keys win.
 - Verified by: `workflow: extends merges a template under local keys`, `workflow: variables are substituted`
 
@@ -55,7 +55,7 @@ A source is where items come from.
 - Kinds: `manual`, `mock` (`path` glob of fixture files), `plugin` (`module`, `options`).
 - Keys: `autonomy_from` (`{label: regex}` or `{field}`), `require_autonomy`, `accept` (expression) +
   `accept_reason`, `defaults` (repo, base_branch, priority, labels), `branch` (default
-  `tc/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route).
+  `tcb/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route).
 - Verified by: `sources: mock source loads fixtures`, `sources: accept refuses with the reason`,
   `sources: autonomy from a label`
 
@@ -161,7 +161,7 @@ Conditions are small expressions over the item and its run.
 
 ### WF-15 · Validation
 
-`tc validate` reports problems with their place in the file, and every valid load is a new version.
+`tcb validate` reports problems with their place in the file, and every valid load is a new version.
 
 - Errors carry `file:line:col`. Warnings are lint rules that `defaults.lint.<rule>: off` silences.
   Reserved future keys are rejected with E900.
@@ -176,7 +176,7 @@ own, so one place says what an item at that level is trusted with.
 - `autonomy.levels` is a mapping, lowest first: `<level>: {description, passes}`. `passes` lists
   approval ids or stage ids, or is `'*'` for every approval. A list of names (`[a1, a2]`) is still
   read, as levels that pass nothing.
-- When an item reaches an approval its level passes, tc decides it with `approve` (or the first
+- When an item reaches an approval its level passes, tcb decides it with `approve` (or the first
   choice when there is no `approve`) with the comment `autonomy <level>` and an `autonomy_passed`
   event, and the item moves on without waiting. The UI shows each level's description. Everything before the approval in the gate (checks, verdicts) still runs, a
   standing order is applied first, and an escalated item always waits for the person.

@@ -82,8 +82,8 @@ test('mcp: tools listed by role', async () => {
     const coord = b.hub.coordId(it.id);
     await until(() => b.store.session(coord));
     const list = async (session: string) => {
-      const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/cli/tc.ts', 'mcp'], {
-        env: { ...process.env, TC_URL: `http://127.0.0.1:${b.srv.port}`, TC_TOKEN: b.srv.token, TC_SESSION: session },
+      const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/cli/tcb.ts', 'mcp'], {
+        env: { ...process.env, TCB_URL: `http://127.0.0.1:${b.srv.port}`, TCB_TOKEN: b.srv.token, TCB_SESSION: session },
       });
       let out = '';
       p.stdout.on('data', (d) => {
@@ -91,7 +91,7 @@ test('mcp: tools listed by role', async () => {
       });
       p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`);
       p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
-      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'tc_item', arguments: {} } })}\n`);
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'tcb_item', arguments: {} } })}\n`);
       await until(() => out.split('\n').filter(Boolean).length >= 3, 8000, 'mcp replies');
       p.kill();
       return out
@@ -100,9 +100,9 @@ test('mcp: tools listed by role', async () => {
         .map((l) => JSON.parse(l));
     };
     const [init, tools, call] = await list(coord);
-    assert.equal(init.result.serverInfo.name, 'tc');
+    assert.equal(init.result.serverInfo.name, 'tcb');
     const names = tools.result.tools.map((t: { name: string }) => t.name);
-    assert.ok(names.includes('tc_op') && names.includes('tc_spawn') && !names.includes('tc_create'));
+    assert.ok(names.includes('tcb_op') && names.includes('tcb_spawn') && !names.includes('tcb_create'));
     assert.match(call.result.content[0].text, /"id": "WI-1"/);
   } finally {
     await b.close();

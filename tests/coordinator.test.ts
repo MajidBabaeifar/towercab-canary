@@ -33,7 +33,7 @@ test('coordinator: informs are debounced and sent when idle', async () => {
     assert.doesNotMatch(log(), /noted: .*is open/);
     assert.doesNotMatch(log(), /\{"decision"/, 'informs are sentences, not JSON');
     b.hub.personInput(sid, '\r');
-    await until(() => /noted: \[tc\] WI-\d+ inform: a is open and waits for the owner \(approve \| rework\)/.test(log()), 8000, 'inform delivery');
+    await until(() => /noted: \[tcb\] WI-\d+ inform: a is open and waits for the owner \(approve \| rework\)/.test(log()), 8000, 'inform delivery');
     assert.equal(b.hub.pending.has(sid), false);
     assert.match(log(), /noted: hello\r/);
   } finally {
@@ -79,10 +79,10 @@ test('coordinator: at most two helpers', async () => {
     const it = b.e.create({ title: 'helpers' });
     const sid = b.hub.coordId(it.id);
     await until(() => b.e.sessions.get(sid));
-    const r1 = (await b.hub.tool(sid, 'tc_spawn', { prompt: 'look at the tests' })) as { session: string };
-    await b.hub.tool(sid, 'tc_spawn', { prompt: 'look at the docs' });
+    const r1 = (await b.hub.tool(sid, 'tcb_spawn', { prompt: 'look at the tests' })) as { session: string };
+    await b.hub.tool(sid, 'tcb_spawn', { prompt: 'look at the docs' });
     await until(() => b.e.sessions.get(r1.session));
-    await assert.rejects(b.hub.tool(sid, 'tc_spawn', { prompt: 'third' }), /at most 2 helpers/);
+    await assert.rejects(b.hub.tool(sid, 'tcb_spawn', { prompt: 'third' }), /at most 2 helpers/);
     assert.equal(b.store.session(r1.session)?.flags.permissions, 'read_only');
   } finally {
     await b.close();
@@ -125,18 +125,18 @@ test('owner word: other actions need a quote or become a proposal', async () => 
     const sid = b.hub.coordId(it.id);
     await until(() => b.e.sessions.get(sid));
     // harmless: done at once
-    await b.hub.tool(sid, 'tc_op', { action: 'note', args: ['looked at it'], reason: 'triage' });
+    await b.hub.tool(sid, 'tcb_op', { action: 'note', args: ['looked at it'], reason: 'triage' });
     // not harmless, no quote: becomes a proposal
-    const p = (await b.hub.tool(sid, 'tc_op', { action: 'goto', args: ['b'], reason: 'skip' })) as { proposed: number };
+    const p = (await b.hub.tool(sid, 'tcb_op', { action: 'goto', args: ['b'], reason: 'skip' })) as { proposed: number };
     assert.ok(p.proposed);
     assert.equal(b.e.mustItem(it.id).stage, 'a');
     assert.equal(sectionOf(b.e, b.e.mustItem(it.id)).section, 'your_move');
     // a quote of a recent owner prompt in this session lets it act
     b.hub.personInput(sid, 'please skip to stage b\r');
-    await b.hub.tool(sid, 'tc_op', { action: 'goto', args: ['b'], reason: 'owner asked', owner_quote: 'skip to stage b' });
+    await b.hub.tool(sid, 'tcb_op', { action: 'goto', args: ['b'], reason: 'owner asked', owner_quote: 'skip to stage b' });
     await until(() => b.e.mustItem(it.id).stage === 'b');
     // a made-up quote does not
-    const q = (await b.hub.tool(sid, 'tc_op', { action: 'goto', args: ['a'], reason: 'x', owner_quote: 'go back to a' })) as { proposed?: number };
+    const q = (await b.hub.tool(sid, 'tcb_op', { action: 'goto', args: ['a'], reason: 'x', owner_quote: 'go back to a' })) as { proposed?: number };
     assert.ok(q.proposed);
     // the owner confirms a proposal: it runs
     b.e.decide(q.proposed as number, 'confirm');

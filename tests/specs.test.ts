@@ -19,7 +19,7 @@ test('specs: every live row names tests that exist', () => {
     for (const line of blocks) {
       for (const m of line.matchAll(/`([^`]+)`/g)) {
         const name = m[1];
-        if (name.startsWith('manual:') || name.startsWith('npm ') || name.startsWith('tc ')) continue;
+        if (name.startsWith('manual:') || name.startsWith('npm ') || name.startsWith('tcb ')) continue;
         if (!titles.has(name)) missing.push(`${f}: ${name}`);
       }
     }

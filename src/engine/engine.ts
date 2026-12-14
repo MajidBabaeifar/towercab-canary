@@ -20,8 +20,8 @@ const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as 
 };
 
 /**
- * When tc itself runs inside a Claude Code session (CLAUDECODE is set), that session's own variables
- * (session ids, sockets, child markers) must not reach tc's agents. Kept: the config dir and the
+ * When tcb itself runs inside a Claude Code session (CLAUDECODE is set), that session's own variables
+ * (session ids, sockets, child markers) must not reach tcb's agents. Kept: the config dir and the
  * provider choices a person sets (CLAUDE_CODE_USE_*).
  */
 export function dropParentClaudeEnv(env: Record<string, string>): Record<string, string> {
@@ -647,23 +647,23 @@ export class Engine extends EventEmitter {
     return {
       ...env,
       ...(opts.push ? {} : noPushEnv(this.runDir)),
-      TC_HOME: this.home,
-      TC_URL: this.url(),
-      TC_TOKEN: this.token,
-      TC_SESSION: sessionId,
-      TC_MODE: this.mode,
-      TC_TIME_SCALE: String(this.clock.scale),
+      TCB_HOME: this.home,
+      TCB_URL: this.url(),
+      TCB_TOKEN: this.token,
+      TCB_SESSION: sessionId,
+      TCB_MODE: this.mode,
+      TCB_TIME_SCALE: String(this.clock.scale),
       ...(item
         ? {
-            TC_ITEM: `WI-${item.id}`,
-            TC_ITEM_KEY: item.key ?? '',
-            TC_STAGE: item.stage,
-            TC_WORKSPACE: item.workspace ?? '',
-            TC_BRANCH: item.branch ?? '',
-            TC_BASE_BRANCH: item.base_branch,
-            TC_REPO: item.repo ?? '',
-            TC_ITEM_FIELDS: JSON.stringify({ ...item.fields, labels: item.labels, title: item.title, key: item.key, autonomy: item.autonomy, route: item.route }),
-            TC_CARRIED: JSON.stringify(item.carried),
+            TCB_ITEM: `WI-${item.id}`,
+            TCB_ITEM_KEY: item.key ?? '',
+            TCB_STAGE: item.stage,
+            TCB_WORKSPACE: item.workspace ?? '',
+            TCB_BRANCH: item.branch ?? '',
+            TCB_BASE_BRANCH: item.base_branch,
+            TCB_REPO: item.repo ?? '',
+            TCB_ITEM_FIELDS: JSON.stringify({ ...item.fields, labels: item.labels, title: item.title, key: item.key, autonomy: item.autonomy, route: item.route }),
+            TCB_CARRIED: JSON.stringify(item.carried),
           }
         : {}),
     };
@@ -671,7 +671,7 @@ export class Engine extends EventEmitter {
 
   spawnSession(row: Omit<SessionRow, 'started_at' | 'ended_at' | 'last_output_at' | 'last_input_at' | 'exit_code' | 'log'>, argv: string[], cwd: string, env: Record<string, string>, append = false) {
     if (this.stopping) throw new Aborted();
-    // SAF-4: Claude Code starts without its folder-trust prompt in folders tc created
+    // SAF-4: Claude Code starts without its folder-trust prompt in folders tcb created
     if (row.adapter === 'claude' && this.global().security.pretrust_workspaces && ownedByWf(this.home, cwd)) {
       try {
         trustFolder(cwd);
@@ -695,14 +695,14 @@ export class Engine extends EventEmitter {
 
   expand(s: string, item: Item | null): string {
     const vars: Record<string, string> = {
-      TC_HOME: this.home,
-      TC_ITEM: item ? `WI-${item.id}` : '',
-      TC_WORKSPACE: item?.workspace ?? '',
-      TC_STAGE: item?.stage ?? '',
-      TC_BRANCH: item?.branch ?? '',
-      TC_MODE: this.mode,
+      TCB_HOME: this.home,
+      TCB_ITEM: item ? `WI-${item.id}` : '',
+      TCB_WORKSPACE: item?.workspace ?? '',
+      TCB_STAGE: item?.stage ?? '',
+      TCB_BRANCH: item?.branch ?? '',
+      TCB_MODE: this.mode,
     };
-    return s.replace(/\$\{(TC_\w+)\}/g, (m, k: string) => vars[k] ?? m);
+    return s.replace(/\$\{(TCB_\w+)\}/g, (m, k: string) => vars[k] ?? m);
   }
 
   argvOf(cmd: string[] | string, item: Item | null, extra: string[] = []): string[] {
@@ -753,7 +753,7 @@ export class Engine extends EventEmitter {
     const outFile = join(this.runDir, 'outputs', `${run.id}${sub ? `-${sub}` : ''}.json`);
     mkdirSync(join(this.runDir, 'outputs'), { recursive: true });
     rmSync(outFile, { force: true });
-    const env = { ...this.baseEnv(item, '', false, { push: actor.push }), ...actor.env, TC_STEP: step.id, TC_OUTPUT: outFile, TC_INPUTS: JSON.stringify(this.inputs(item, step)) };
+    const env = { ...this.baseEnv(item, '', false, { push: actor.push }), ...actor.env, TCB_STEP: step.id, TCB_OUTPUT: outFile, TCB_INPUTS: JSON.stringify(this.inputs(item, step)) };
     const r = await this.runCommand(
       item,
       'script',
@@ -770,7 +770,7 @@ export class Engine extends EventEmitter {
       try {
         outputs = JSON.parse(readFileSync(outFile, 'utf8')) as Record<string, unknown>;
       } catch (e) {
-        return { ok: false, error: `bad $TC_OUTPUT JSON: ${(e as Error).message}` };
+        return { ok: false, error: `bad $TCB_OUTPUT JSON: ${(e as Error).message}` };
       }
     }
     const outcome = typeof outputs.outcome === 'string' ? outputs.outcome : undefined;
@@ -828,9 +828,9 @@ export class Engine extends EventEmitter {
     return [
       body.trim(),
       '',
-      `--- tc ---`,
+      `--- tcb ---`,
       `Item ${item.name} (WI-${item.id}), stage ${stage.id}, step ${step.id}. Workspace: ${item.workspace ?? '(none)'}.`,
-      `Read the full context with the tc_context tool. When finished, call tc_submit` +
+      `Read the full context with the tcb_context tool. When finished, call tcb_submit` +
         (outs.length ? ` with outputs ${outs.join(', ')}` : '') +
         (step.outcomes ? ` and an outcome (${step.outcomes.join(' | ')})` : '') +
         '. Never push, fetch or call remote services.',
@@ -862,7 +862,7 @@ export class Engine extends EventEmitter {
         prompt: this.agentPrompt(item, stage, step),
         resume: resumeId,
         home: this.home,
-        env: { ...this.baseEnv(item, sid, true, { push: actor.push, keep: actor.keep_env }), TC_STEP: step.id },
+        env: { ...this.baseEnv(item, sid, true, { push: actor.push, keep: actor.keep_env }), TCB_STEP: step.id },
         disallowed: g.security.agent_disallowed_commands,
         mockFile: actor.mock,
         role: 'step',
@@ -890,7 +890,7 @@ export class Engine extends EventEmitter {
             finish({ ok: false, error: `invalid outputs after ${g.defaults.output_nudges} nudges: ${errs.join('; ')}` });
             return { ok: false, message: `invalid outputs; the step failed: ${errs.join('; ')}` };
           }
-          return { ok: false, message: `invalid outputs, fix them and call tc_submit again: ${errs.join('; ')}` };
+          return { ok: false, message: `invalid outputs, fix them and call tcb_submit again: ${errs.join('; ')}` };
         }
         if (step.session?.talk === 'required' && !this.store.session(sid)?.last_input_at)
           return { ok: false, message: 'a person must talk to you before you can finish: ask them and wait for their answer' };

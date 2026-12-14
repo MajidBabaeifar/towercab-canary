@@ -37,7 +37,7 @@ test('workflow: autonomy levels carry descriptions and passes', () => {
 });
 
 test('workflow: global key points to the CLI', () => {
-  assert.match(msgs(wf(`${ACTORS}stages: [{ id: a }]\nglobal: { actor: agent }\n`)), /E101 global: the global agent was removed.*tc guide/);
+  assert.match(msgs(wf(`${ACTORS}stages: [{ id: a }]\nglobal: { actor: agent }\n`)), /E101 global: the global agent was removed.*tcb guide/);
 });
 
 test('workflow: version 1 file loads through the shim', () => {

@@ -93,7 +93,7 @@ export function informText(e: Engine, item: Item, type: string, data: Record<str
     case 'verdict':
       return `${String(data.step)} gave verdict ${String(data.value)}${data.outcome !== data.value ? ` (→ ${String(data.outcome)})` : ''}`;
     case 'child_question':
-      return `${String(data.from)} asks: "${short(String(data.question ?? ''))}". Answer with tc_message to "${String(data.from)}"`;
+      return `${String(data.from)} asks: "${short(String(data.question ?? ''))}". Answer with tcb_message to "${String(data.from)}"`;
     case 'talk_required':
       return `${String(data.step)} needs the owner to talk to it before it can finish`;
     case 'done':
@@ -103,7 +103,7 @@ export function informText(e: Engine, item: Item, type: string, data: Record<str
   }
 }
 
-/** A batch of informs as one line: "[tc] WI-2 order export as CSV: a · b". */
+/** A batch of informs as one line: "[tcb] WI-2 order export as CSV: a · b". */
 export function informLine(item: Item, sentences: string[]): string {
-  return `[tc] WI-${item.id} ${item.title}: ${sentences.join(' · ')}`;
+  return `[tcb] WI-${item.id} ${item.title}: ${sentences.join(' · ')}`;
 }

@@ -1,4 +1,4 @@
-// Pre-trusted workspaces (SAF-4): Claude Code asks once per folder whether to trust it. tc marks
+// Pre-trusted workspaces (SAF-4): Claude Code asks once per folder whether to trust it. tcb marks
 // the folders it creates itself as trusted, so a new item's agents start without that prompt.
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -9,7 +9,7 @@ export function claudeConfigFile(env: NodeJS.ProcessEnv = process.env): string {
   return env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json');
 }
 
-/** True when dir is the tc home or a workspace under <home>/run/ws/. */
+/** True when dir is the tcb home or a workspace under <home>/run/ws/. */
 export function ownedByWf(home: string, dir: string): boolean {
   const d = resolve(dir);
   if (d === resolve(home)) return true;
@@ -32,7 +32,7 @@ export function trustFolder(dir: string, file = claudeConfigFile()): boolean {
   if (projects[key]?.hasTrustDialogAccepted === true) return false;
   projects[key] = { ...(projects[key] ?? {}), hasTrustDialogAccepted: true };
   cfg.projects = projects;
-  const tmp = `${file}.tc-${process.pid}.tmp`;
+  const tmp = `${file}.tcb-${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(cfg, null, 2)}\n`, { mode: 0o600 });
   renameSync(tmp, file);
   return true;

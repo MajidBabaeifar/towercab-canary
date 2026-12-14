@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { AdapterDef, AgentActor } from './config/types.ts';
 
 export const SRC_DIR = dirname(fileURLToPath(import.meta.url));
-export const TC_MAIN = join(SRC_DIR, 'cli', 'tc.ts');
+export const TCB_MAIN = join(SRC_DIR, 'cli', 'tcb.ts');
 export const NODE_ARGS = ['--disable-warning=ExperimentalWarning'];
 
 /** Terminal text that means a Claude Code session waits for the person (trust and permission prompts). */
@@ -75,24 +75,24 @@ export function buildLaunch(i: LaunchInput): Launch {
     case 'mock': {
       const argv = [process.execPath, ...NODE_ARGS, join(SRC_DIR, 'mock-agent.ts')];
       if (i.mockFile) argv.push(resolve(i.home, i.mockFile));
-      return { argv, env: { ...env, TC_MOCK_ROLE: i.role }, agentSession: i.resume ?? randomUUID() };
+      return { argv, env: { ...env, TCB_MOCK_ROLE: i.role }, agentSession: i.resume ?? randomUUID() };
     }
     case 'claude': {
       const base = cmdArgv(actor.command ?? i.adapterDef?.command, ['claude']);
       const agentSession = i.resume ?? randomUUID();
       const mcp = {
-        mcpServers: { tc: { command: process.execPath, args: [...NODE_ARGS, TC_MAIN, 'mcp'], env: pick(env, ['TC_URL', 'TC_TOKEN', 'TC_SESSION', 'TC_HOME']) } },
+        mcpServers: { tcb: { command: process.execPath, args: [...NODE_ARGS, TCB_MAIN, 'mcp'], env: pick(env, ['TCB_URL', 'TCB_TOKEN', 'TCB_SESSION', 'TCB_HOME']) } },
       };
       const deny = [...remoteDenied(!!i.push), ...i.disallowed].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`]);
       if (!i.push) deny.push('Bash(git push:*)', 'Bash(git fetch:*)', 'Bash(git pull:*)');
       deny.push('Bash(git clone:*)', 'WebFetch');
-      // read_only: Claude's normal mode, but no file edits (plan mode would ask before every tc tool)
+      // read_only: Claude's normal mode, but no file edits (plan mode would ask before every tcb tool)
       if (perms === 'read_only') deny.push(...EDIT_TOOLS);
       const settings = {
-        // tc's own tools are always allowed: they enforce the owner's-word rule themselves (AGT-8)
-        permissions: { allow: ['mcp__tc'], deny },
+        // tcb's own tools are always allowed: they enforce the owner's-word rule themselves (AGT-8)
+        permissions: { allow: ['mcp__tcb'], deny },
         hooks: {
-          PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `${shq(process.execPath)} ${NODE_ARGS.join(' ')} ${shq(TC_MAIN)} hook pretool` }] }],
+          PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `${shq(process.execPath)} ${NODE_ARGS.join(' ')} ${shq(TCB_MAIN)} hook pretool` }] }],
         },
       };
       const argv = [
