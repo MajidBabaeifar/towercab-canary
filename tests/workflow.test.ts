@@ -145,3 +145,25 @@ test('naming: hint, type and key make the name', () => {
   assert.equal(computeName(r.workflow, { title: 'orders paging', key: 'PBE-65', labels: ['ai-a2'], fields: {} }), 'orders paging - feature(PBE-65)');
   assert.equal(computeName(r.workflow, { title: 'api docs', key: 'PBE-1', labels: ['type-docs'], fields: {} }), 'api docs - docs(PBE-1)');
 });
+
+test('workflow: repos and hosts are read', () => {
+  const w = load(wf(`${ACTORS}hosts:\n  ghe: { kind: github, url: "https://git.example.invalid" }\nrepos:\n  shop: { remote: "ghe:octo/shop", base_branch: trunk }\n  here: { path: checkouts/here }\nstages: [{ id: a }]\n`)).workflow;
+  assert.deepEqual(w?.hosts.ghe, { id: 'ghe', kind: 'github', url: 'https://git.example.invalid' });
+  assert.deepEqual(w?.repos.shop, { id: 'shop', remote: 'ghe:octo/shop', path: undefined, base_branch: 'trunk' });
+  assert.equal(w?.repos.here.path, 'checkouts/here');
+  assert.match(msgs(wf(`${ACTORS}repos:\n  shop: { remote: "nowhere:octo/shop" }\nstages: [{ id: a }]\n`)), /E104 repos.shop.remote: unknown host 'nowhere'/);
+  assert.match(msgs(wf(`${ACTORS}repos:\n  shop: { remote: "github:octo/shop", path: x }\nstages: [{ id: a }]\n`)), /E102 repos.shop: needs exactly one of remote or path/);
+});
+
+test('workflow: unknown host kind is refused', () => {
+  assert.match(msgs(wf(`${ACTORS}hosts:\n  lab: { kind: gitlab, url: "https://gitlab.com" }\nstages: [{ id: a }]\n`)), /E111 hosts.lab.kind: host kind 'gitlab' is not supported yet/);
+});
+
+test('workflow: needs without an interview actor is an error', () => {
+  const body = `${ACTORS}stages: [{ id: a, needs: { repo: the repository to change } }]\n`;
+  assert.match(msgs(wf(body, { coordinator: false })), /E102 interview: stage 'a' has needs, so an interview actor is required/);
+  const w = load(wf(body)).workflow;
+  assert.equal(w?.interview?.actor, 'agent', 'the coordinator actor is the default');
+  assert.ok(w?.stages['@interview']);
+  assert.equal(load(wf(`${ACTORS}stages: [{ id: a }]\n`)).workflow?.interview, undefined);
+});

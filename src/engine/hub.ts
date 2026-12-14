@@ -463,7 +463,7 @@ export class Hub {
           prompt: step ? e.agentPrompt(item, stage, step) : '',
           inputs: step ? e.inputs(item, step) : {},
           carried: item.carried,
-          outputs: Object.fromEntries(Object.entries(step?.output ?? {}).map(([k, p]) => [k, e.schema(p)])),
+          outputs: Object.fromEntries(Object.entries(step?.output ?? {}).map(([k, p]) => [k, e.outputSchema(p, item)])),
           outcomes: step?.outcomes ?? null,
           workspace: item.workspace,
           mock: e.mode === 'mock' || row.adapter === 'mock' ? mockField : undefined,

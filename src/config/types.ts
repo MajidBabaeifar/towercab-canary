@@ -136,6 +136,8 @@ export interface StageDef {
   on: Record<string, Edge>;
   max_visits: number | 'unbounded';
   on_exhausted?: Edge;
+  /** ENG-16: what the stage needs from an item: field → what it is */
+  needs: Record<string, string>;
 }
 
 export interface RouteDef {
@@ -210,6 +212,32 @@ export interface Workflow {
   coordinator?: AgentHostDef;
   naming?: NamingDef;
   stages: Record<string, StageDef>;
+  /** REPO-1: named repositories */
+  repos: Record<string, RepoDef>;
+  /** REPO-2: git hosts beyond the built-in github */
+  hosts: Record<string, HostDef>;
+  /** ENG-16: set when any stage has needs */
+  interview?: InterviewDef;
+}
+
+export interface RepoDef {
+  id: string;
+  /** `<host>:<owner>/<name>` */
+  remote?: string;
+  path?: string;
+  base_branch?: string;
+}
+
+export interface HostDef {
+  id: string;
+  kind: 'github';
+  url: string;
+}
+
+export interface InterviewDef {
+  actor: string;
+  prompt?: string;
+  max_visits: number;
 }
 
 /** SAF-5, SAF-6: what an actor's sessions may reach. */

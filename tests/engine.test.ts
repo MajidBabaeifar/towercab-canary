@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Admission } from '../src/engine/engine.ts';
 import { runOp } from '../src/engine/ops.ts';
-import { boot, stagesOf, tmpHome, until, wf } from './helpers.ts';
+import { boot, gitRepo, stagesOf, tmpHome, until, wf } from './helpers.ts';
 
 const ACTORS = `actors:
   agent: { adapter: mock }
@@ -423,6 +423,39 @@ test('engine: restart reruns idempotent scripts and blocks unsafe ones', async (
     await until(() => b.e.mustItem(i2.id).status === 'blocked');
     assert.match(b.e.mustItem(i2.id).blocked_reason ?? '', /restart interrupted b.x/);
     assert.equal(readFileSync(join(home, 'unsafe'), 'utf8'), 'run\n');
+  } finally {
+    await b.close();
+  }
+});
+
+test('engine: a ticket missing a need is interviewed first', async () => {
+  const home = tmpHome(
+    wf(`actors:\n  agent: { adapter: mock }\n  hold: { run: "sleep 30" }\nstages:\n  - id: build\n    needs: { repo: the repository to change, acceptance: what done looks like }\n    steps: [{ id: x, actor: hold }]\n`).replace('workspace: none', 'workspace: worktree'),
+  );
+  gitRepo(join(home, 'repo'));
+  const b = await boot(home);
+  try {
+    const it = b.e.create({ title: 'thin ticket', fields: { mock: { interview: { outputs: { fields: { repo: 'repo', acceptance: 'paging works' } } } } } });
+    assert.equal(it.stage, '@interview');
+    assert.equal(it.workspace, null);
+    const ready = await until(() => {
+      const cur = b.e.mustItem(it.id);
+      return cur.stage === 'build' && cur.workspace ? cur : undefined;
+    }, 10_000, 'build with a workspace');
+    assert.equal(ready.repo, join(home, 'repo'));
+    assert.equal(ready.fields.acceptance, 'paging works');
+    assert.ok(b.store.events(it.id).some((e) => e.type === 'interviewed'));
+  } finally {
+    await b.close();
+  }
+});
+
+test('engine: a complete ticket skips the interview', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\n  hold: { run: "sleep 30" }\nstages:\n  - id: build\n    needs: { acceptance: what done looks like }\n    steps: [{ id: x, actor: hold }]\n`)));
+  try {
+    const it = b.e.create({ title: 'full ticket', fields: { acceptance: 'paging works' } });
+    assert.equal(it.stage, 'build');
+    assert.ok(!b.store.events(it.id).some((e) => e.type === 'interview'));
   } finally {
     await b.close();
   }

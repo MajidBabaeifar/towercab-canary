@@ -7,7 +7,10 @@ import { ExprError, names, parse as parseExpr } from '../expr.ts';
 import { isDuration, parseDuration } from '../util/duration.ts';
 import type {
   Access,
+  HostDef,
+  InterviewDef,
   LevelDef,
+  RepoDef,
   ActorDef,
   AgentHostDef,
   Command,
@@ -44,9 +47,14 @@ const TOP_KEYS = [
   'coordinator',
   'naming',
   'stages',
+  'repos',
+  'hosts',
+  'interview',
 ];
 /** Keys kept for later versions of tcb; using them now is E900. */
 const RESERVED_KEYS = ['plugins', 'hooks', 'triggers', 'secrets', 'schedules', 'teams', 'remotes'];
+/** ENG-16: the stage tcb puts before the route when a ticket lacks what the flow needs */
+export const INTERVIEW_STAGE = '@interview';
 const INFORM_EVENTS = ['gate_opened', 'blocked', 'step_failed', 'verdict', 'child_question', 'talk_required', 'done'];
 export const SPECIAL_TARGETS = ['@start', 'done', 'dropped', 'blocked'];
 const BUILTIN_ADAPTERS = ['claude', 'shell', 'mock', 'codex', 'opencode'];
@@ -341,6 +349,10 @@ function build(raw0: Obj, ctx: Ctx): Workflow {
   if (version === 2 && !coordinator) ctx.err(['coordinator'], 'E102', 'is required in version 2');
   const naming = buildNaming(ctx, raw.naming);
   lintWorkflow(ctx, stages, workflows);
+  const hosts = buildHosts(ctx, raw.hosts);
+  const repos = buildRepos(ctx, raw.repos, hosts);
+  const interview = buildInterview(ctx, raw.interview, stages, actors, coordinator);
+  if (interview) stages[INTERVIEW_STAGE] = interviewStage(interview);
   // WF-16: what a level passes must be an approval id or a stage id with an approval
   const approvals = new Set<string>();
   for (const st of Object.values(stages))
@@ -369,6 +381,110 @@ function build(raw0: Obj, ctx: Ctx): Workflow {
     coordinator,
     naming,
     stages,
+    repos,
+    hosts,
+    interview,
+  };
+}
+
+/** REPO-2 */
+function buildHosts(ctx: Ctx, v: unknown): Record<string, HostDef> {
+  const out: Record<string, HostDef> = {};
+  if (v === undefined) return out;
+  if (!isObj(v)) {
+    ctx.err(['hosts'], 'E103', 'must be a mapping of host ids');
+    return out;
+  }
+  for (const [id, h] of Object.entries(v)) {
+    const p = ['hosts', id];
+    if (!isObj(h)) {
+      ctx.err(p, 'E103', 'must be a mapping {kind, url}');
+      continue;
+    }
+    keys(ctx, p, h, ['kind', 'url']);
+    const kind = str(ctx, [...p, 'kind'], h.kind, true);
+    if (kind && kind !== 'github') ctx.err([...p, 'kind'], 'E111', `host kind '${kind}' is not supported yet (only github)`);
+    const url = str(ctx, [...p, 'url'], h.url) ?? (kind === 'github' ? 'https://github.com' : '');
+    out[id] = { id, kind: 'github', url };
+  }
+  return out;
+}
+
+/** REPO-1 */
+function buildRepos(ctx: Ctx, v: unknown, hosts: Record<string, HostDef>): Record<string, RepoDef> {
+  const out: Record<string, RepoDef> = {};
+  if (v === undefined) return out;
+  if (!isObj(v)) {
+    ctx.err(['repos'], 'E103', 'must be a mapping of repository names');
+    return out;
+  }
+  for (const [id, r] of Object.entries(v)) {
+    const p = ['repos', id];
+    if (!isObj(r)) {
+      ctx.err(p, 'E103', 'must be a mapping {remote | path, base_branch}');
+      continue;
+    }
+    keys(ctx, p, r, ['remote', 'path', 'base_branch']);
+    const remote = str(ctx, [...p, 'remote'], r.remote);
+    const path = str(ctx, [...p, 'path'], r.path);
+    if (!!remote === !!path) ctx.err(p, 'E102', 'needs exactly one of remote or path');
+    if (remote) {
+      const m = /^([\w.-]+):([\w.-]+\/[\w.-]+)$/.exec(remote);
+      if (!m) ctx.err([...p, 'remote'], 'E103', 'must be <host>:<owner>/<name>, like github:octo/shop');
+      else if (m[1] !== 'github' && !hosts[m[1]]) ctx.err([...p, 'remote'], 'E104', `unknown host '${m[1]}'`);
+    }
+    out[id] = { id, remote, path, base_branch: str(ctx, [...p, 'base_branch'], r.base_branch) };
+  }
+  return out;
+}
+
+/** ENG-16: the interview runs only when a stage has needs. */
+function buildInterview(ctx: Ctx, v: unknown, stages: Record<string, StageDef>, actors: Record<string, ActorDef>, coordinator: AgentHostDef | undefined): InterviewDef | undefined {
+  const o = isObj(v) ? v : {};
+  if (v !== undefined && !isObj(v)) ctx.err(['interview'], 'E103', 'must be a mapping {actor, prompt, max_visits}');
+  keys(ctx, ['interview'], o, ['actor', 'prompt', 'max_visits']);
+  const actor = str(ctx, ['interview', 'actor'], o.actor) ?? coordinator?.actor;
+  if (o.actor !== undefined && actor && actors[actor]?.kind !== 'agent') ctx.err(['interview', 'actor'], 'E104', `'${actor}' is not an agent actor`);
+  let prompt: string | undefined;
+  if (o.prompt !== undefined) {
+    prompt = homePath(ctx, ['interview', 'prompt'], o.prompt);
+    if (prompt && !existsSync(resolve(ctx.home, prompt))) ctx.err(['interview', 'prompt'], 'E104', `prompt file '${prompt}' does not exist`);
+  }
+  const mv = o.max_visits ?? 3;
+  if (!(Number.isInteger(mv) && (mv as number) > 0)) ctx.err(['interview', 'max_visits'], 'E103', 'must be a positive integer');
+  const needy = Object.values(stages).find((s) => Object.keys(s.needs).length);
+  if (!needy) return undefined;
+  if (!actor) {
+    ctx.err(['interview'], 'E102', `stage '${needy.id}' has needs, so an interview actor is required: set interview.actor or a coordinator`);
+    return undefined;
+  }
+  return { actor, prompt, max_visits: Number(mv) };
+}
+
+function interviewStage(iv: InterviewDef): StageDef {
+  return {
+    id: INTERVIEW_STAGE,
+    title: 'Interview',
+    phase: 'Interview',
+    progress: 'show',
+    steps: [
+      {
+        id: 'interview',
+        kind: 'agent',
+        actor: iv.actor,
+        session: { context: 'fresh' },
+        args: [],
+        retry: 0,
+        allow_failure: false,
+        on_restart: 'resume',
+        output: { fields: INTERVIEW_STAGE },
+        inputs: {},
+      },
+    ],
+    gate: [],
+    on: {},
+    max_visits: iv.max_visits,
+    needs: {},
   };
 }
 
@@ -860,7 +976,7 @@ function buildStages(ctx: Ctx, v: unknown, actors: Record<string, ActorDef>, def
       ctx.err(p, 'E103', 'must be a mapping');
       return;
     }
-    keys(ctx, p, s, ['id', 'title', 'phase', 'description', 'progress', 'steps', 'gate', 'on', 'max_visits', 'on_exhausted']);
+    keys(ctx, p, s, ['id', 'title', 'phase', 'description', 'progress', 'steps', 'gate', 'on', 'max_visits', 'on_exhausted', 'needs']);
     const id = str(ctx, [...p, 'id'], s.id, true);
     if (!id) return;
     if (out[id]) ctx.err([...p, 'id'], 'E112', `duplicate stage id '${id}'`);
@@ -900,6 +1016,7 @@ function buildStages(ctx: Ctx, v: unknown, actors: Record<string, ActorDef>, def
       on,
       max_visits: mv === 'unbounded' ? 'unbounded' : Number(mv),
       on_exhausted: s.on_exhausted === undefined ? undefined : buildEdge(ctx, [...p, 'on_exhausted'], s.on_exhausted, stageIds),
+      needs: strMap(ctx, [...p, 'needs'], s.needs),
     };
   });
   // `resume <step>` may name a step of any stage
