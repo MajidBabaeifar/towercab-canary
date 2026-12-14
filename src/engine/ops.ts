@@ -80,7 +80,7 @@ export async function runOp(e: Engine, id: number, req: OpRequest): Promise<Item
       log();
       break;
     case 'standing_order': {
-      need(2, '<stage> <choice> [--if verdict_pass|always]');
+      need(2, '<stage> <choice> [--if verdict_pass|always] [--for all]');
       const [stage, choice] = args;
       if (!wf.stages[stage]) throw new OpError(400, `unknown stage '${stage}'`);
       const ap = wf.stages[stage].gate.find((g) => g.kind === 'approval');
@@ -88,11 +88,19 @@ export async function runOp(e: Engine, id: number, req: OpRequest): Promise<Item
       if (!ap.choices.includes(choice)) throw new OpError(400, `'${choice}' is not one of ${ap.choices.join(', ')}`);
       const cond = (opts.if ?? 'verdict_pass') as 'verdict_pass' | 'always';
       if (!['verdict_pass', 'always'].includes(cond)) throw new OpError(400, '--if is verdict_pass or always');
-      e.store.patchItem(id, { standing_orders: { ...item.standing_orders, [stage]: { choice, if: cond } } }, now());
+      if (opts.for !== undefined && opts.for !== 'all') throw new OpError(400, '--for takes only all');
+      // ENG-17: remembered for every item, not only this one
+      if (opts.for === 'all') e.store.remember(stage, choice, cond, now());
+      else e.store.patchItem(id, { standing_orders: { ...item.standing_orders, [stage]: { choice, if: cond } } }, now());
       log();
       break;
     }
     case 'standing_order_clear': {
+      if (opts.for === 'all') {
+        e.store.forget(args[0]);
+        log();
+        break;
+      }
       const orders = { ...item.standing_orders };
       if (args[0]) delete orders[args[0]];
       e.store.patchItem(id, { standing_orders: args[0] ? orders : {} }, now());

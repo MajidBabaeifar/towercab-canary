@@ -1258,6 +1258,12 @@ export class Engine extends EventEmitter {
           this.store.patchItem(item.id, { standing_orders: orders }, this.now());
           this.decide(d.id, so.choice, 'standing order');
         }
+        // ENG-17: an answer the person asked tcb to remember, for every item (never when escalated)
+        const kept = this.store.rememberedAnswers()[stage.id];
+        if (kept && !forcedOpen && this.store.decision(d.id)?.status === 'open' && cond.choices.includes(kept.choice) && (kept.if === 'always' || allVerdictsPass)) {
+          this.event(item.id, 'remembered_answer', { stage: stage.id, choice: kept.choice });
+          this.decide(d.id, kept.choice, 'remembered answer');
+        }
         // WF-16: the item's autonomy level may pass this approval on its own (never when escalated)
         const passes = this.flow(item.version_id).autonomy.defs[item.autonomy]?.passes ?? [];
         if (d.status === 'open' && this.store.decision(d.id)?.status === 'open' && !forcedOpen && (passes === '*' || passes.includes(cond.id) || passes.includes(stage.id))) {

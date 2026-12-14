@@ -129,7 +129,8 @@ the tcb home, and \`--json\` for machine-readable output.
   \`tcb done WI-3\` settle the item's open decision.
 - \`tcb send WI-3 "text"\` types a line into the coordinator (\`--child <step>\` for a step agent).
 - \`tcb op WI-3 <action> [args] --reason r\`: resume, goto <stage>, rerun <step>, set_autonomy <level>,
-  escalate, note, cancel, standing_order <stage> <choice>, and more.
+  escalate, note, cancel, standing_order <stage> <choice> (add --for all to remember
+  the answer for every item), and more.
 - \`tcb validate\` checks the workflow file; \`tcb reload\` loads it into the running server.
 
 ## Rules

@@ -32,7 +32,7 @@ export const TOOL_DOCS: Record<string, { description: string; properties: Record
   tcb_item: { description: 'Read an item: route, stage, steps, open decisions, sessions, trail.', properties: { item: { type: 'string' } } },
   tcb_op: {
     description:
-      "Run an operator action on an item (resume, goto, rerun, start, force, set_autonomy, reroute, cancel, stop, note, ask, ask_clear, name, escalate, standing_order, standing_order_clear). Beyond read/note/rename/escalate/rerun-failed/lower-autonomy you must pass owner_quote: the owner's recent words asking for it; otherwise it becomes a proposal.",
+      "Run an operator action on an item (resume, goto, rerun, start, force, set_autonomy, reroute, cancel, stop, note, ask, ask_clear, name, escalate, standing_order, standing_order_clear). When the owner asks you to remember an answer for every item, use standing_order with opts { for: 'all' }. Beyond read/note/rename/escalate/rerun-failed/lower-autonomy you must pass owner_quote: the owner's recent words asking for it; otherwise it becomes a proposal.",
     properties: { item: { type: 'string' }, action: { type: 'string' }, args: { type: 'array', items: { type: 'string' } }, opts: { type: 'object' }, reason: { type: 'string' }, owner_quote: { type: 'string' } },
     required: ['action', 'reason'],
   },
