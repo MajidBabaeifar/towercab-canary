@@ -32,6 +32,10 @@ export interface AgentActor {
   env: Record<string, string>;
   /** SAF-5: may push and use gh */
   push: boolean;
+  /** SAF-6: may use remote tools and the network */
+  network: boolean;
+  /** SAF-6: sees every environment variable (env_deny not applied) */
+  secrets: boolean;
   /** names env_deny would remove but this actor keeps (e.g. GH_TOKEN) */
   keep_env: string[];
 }
@@ -44,6 +48,8 @@ export interface ScriptActor {
   writes?: string[];
   env: Record<string, string>;
   push: boolean;
+  network: boolean;
+  secrets: boolean;
 }
 export interface HumanActor {
   id: string;
@@ -191,12 +197,26 @@ export interface Workflow {
     raise_after_start: 'allow' | 'refuse';
   };
   limits: { max_running_sessions: number; max_live_coordinators: number };
-  security: { unsafe_agent_args: 'refuse' | 'allow'; env_deny: string[]; agent_disallowed_commands: string[]; pretrust_workspaces: boolean };
+  security: {
+    unsafe_agent_args: 'refuse' | 'allow';
+    env_deny: string[];
+    agent_disallowed_commands: string[];
+    pretrust_workspaces: boolean;
+    /** SAF-6: what every actor may reach unless it says otherwise */
+    agent_access: Access;
+  };
   defaults: Defaults;
   workflows: RouteDef[];
   coordinator?: AgentHostDef;
   naming?: NamingDef;
   stages: Record<string, StageDef>;
+}
+
+/** SAF-5, SAF-6: what an actor's sessions may reach. */
+export interface Access {
+  push: boolean;
+  network: boolean;
+  secrets: boolean;
 }
 
 export interface LevelDef {

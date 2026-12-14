@@ -7,7 +7,7 @@ import AjvMod from 'ajv/dist/2020.js';
 import { buildLaunch, effectiveActor, promptPatterns } from '../adapters.ts';
 import { ownedByWf, trustFolder } from '../claude-trust.ts';
 import { loadWorkflowFile } from '../config/load.ts';
-import type { AgentActor, Diagnostic, Edge, EdgeTarget, GateCond, ScriptActor, StageDef, StepDef, Workflow } from '../config/types.ts';
+import type { ActorDef, AgentActor, Diagnostic, Edge, EdgeTarget, GateCond, ScriptActor, StageDef, StepDef, Workflow } from '../config/types.ts';
 import { evalExpr } from '../expr.ts';
 import { filterEnv, type Sessions } from '../sessions.ts';
 import { FINAL, type Decision, type Item, type SessionRow, type StepRun, type Store } from '../store.ts';
@@ -638,9 +638,9 @@ export class Engine extends EventEmitter {
     return `${base}${run ? `-r${run.id}` : ''}${suffix ? `-${suffix}` : ''}`.replace(/[^\w.-]/g, '_');
   }
 
-  baseEnv(item: Item | null, sessionId: string, agent: boolean, opts: { push?: boolean; keep?: string[] } = {}): Record<string, string> {
+  baseEnv(item: Item | null, sessionId: string, agent: boolean, opts: { push?: boolean; secrets?: boolean; keep?: string[] } = {}): Record<string, string> {
     const wf = this.global();
-    const env = agent ? filterEnv(process.env, wf.security.env_deny) : (Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>);
+    const env = agent && !opts.secrets ? filterEnv(process.env, wf.security.env_deny) : (Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>);
     // SAF-5: names this actor keeps even though env_deny matches them
     for (const k of opts.keep ?? []) if (process.env[k] !== undefined) env[k] = process.env[k] as string;
     if (agent) dropParentClaudeEnv(env);
@@ -753,7 +753,7 @@ export class Engine extends EventEmitter {
     const outFile = join(this.runDir, 'outputs', `${run.id}${sub ? `-${sub}` : ''}.json`);
     mkdirSync(join(this.runDir, 'outputs'), { recursive: true });
     rmSync(outFile, { force: true });
-    const env = { ...this.baseEnv(item, '', false, { push: actor.push }), ...actor.env, TCB_STEP: step.id, TCB_OUTPUT: outFile, TCB_INPUTS: JSON.stringify(this.inputs(item, step)) };
+    const env = { ...this.baseEnv(item, '', false, { push: actor.push, secrets: true }), ...actor.env, TCB_STEP: step.id, TCB_OUTPUT: outFile, TCB_INPUTS: JSON.stringify(this.inputs(item, step)) };
     const r = await this.runCommand(
       item,
       'script',
@@ -833,7 +833,7 @@ export class Engine extends EventEmitter {
       `Read the full context with the tcb_context tool. When finished, call tcb_submit` +
         (outs.length ? ` with outputs ${outs.join(', ')}` : '') +
         (step.outcomes ? ` and an outcome (${step.outcomes.join(' | ')})` : '') +
-        '. Never push, fetch or call remote services.',
+        `. ${reachNote(step.actor ? wf.actors[step.actor] : undefined)}`,
     ].join('\n');
   }
 
@@ -862,11 +862,12 @@ export class Engine extends EventEmitter {
         prompt: this.agentPrompt(item, stage, step),
         resume: resumeId,
         home: this.home,
-        env: { ...this.baseEnv(item, sid, true, { push: actor.push, keep: actor.keep_env }), TCB_STEP: step.id },
+        env: { ...this.baseEnv(item, sid, true, { push: actor.push, secrets: actor.secrets, keep: actor.keep_env }), TCB_STEP: step.id },
         disallowed: g.security.agent_disallowed_commands,
         mockFile: actor.mock,
         role: 'step',
         push: actor.push,
+        network: actor.network,
       });
       this.store.patchStepRun(run.id, { session_id: sid, agent_session: launch.agentSession });
       let finish!: (r: StepResult) => void;
@@ -925,7 +926,7 @@ export class Engine extends EventEmitter {
           state: 'running',
           agent_session: launch.agentSession,
           interactive: 1,
-          flags: { permissions: actor.permissions, push: actor.push, talk: step.session?.talk ?? null, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) },
+          flags: { permissions: actor.permissions, push: actor.push, network: actor.network, talk: step.session?.talk ?? null, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) },
         },
         launch.argv,
         item.workspace ?? this.home,
@@ -1193,6 +1194,15 @@ export class Engine extends EventEmitter {
   }
 
   itemView = itemView;
+}
+
+/** One line telling an agent what it may reach (SAF-5, SAF-6). */
+export function reachNote(actor: ActorDef | undefined): string {
+  const a = actor && actor.kind !== 'human' ? actor : undefined;
+  if (a?.push && a.network) return 'You may push and use the network.';
+  if (a?.push) return 'You may push your branch and use gh; do not call other remote services.';
+  if (a?.network) return 'You may use the network, but never push.';
+  return 'Never push, fetch or call remote services.';
 }
 
 export function lastLines(s: string, n = 3): string {

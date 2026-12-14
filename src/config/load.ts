@@ -6,6 +6,7 @@ import { isMap, LineCounter, parseDocument, type Document } from 'yaml';
 import { ExprError, names, parse as parseExpr } from '../expr.ts';
 import { isDuration, parseDuration } from '../util/duration.ts';
 import type {
+  Access,
   LevelDef,
   ActorDef,
   AgentHostDef,
@@ -474,15 +475,18 @@ function buildDefaults(ctx: Ctx, d: Obj): Defaults {
   };
 }
 
-function bool(ctx: Ctx, path: Path, v: unknown): boolean {
-  if (v === undefined) return false;
+function bool(ctx: Ctx, path: Path, v: unknown, fallback = false): boolean {
+  if (v === undefined) return fallback;
   if (typeof v !== 'boolean') ctx.err(path, 'E103', 'must be true or false');
   return v === true;
 }
 
 function buildSecurity(ctx: Ctx, v: unknown): Workflow['security'] {
   const s = isObj(v) ? v : {};
-  keys(ctx, ['security'], s, ['unsafe_agent_args', 'env_deny', 'agent_disallowed_commands', 'allow_push', 'pretrust_workspaces']);
+  keys(ctx, ['security'], s, ['unsafe_agent_args', 'env_deny', 'agent_disallowed_commands', 'allow_push', 'pretrust_workspaces', 'agent_access']);
+  const aa = isObj(s.agent_access) ? s.agent_access : {};
+  if (s.agent_access !== undefined && !isObj(s.agent_access)) ctx.err(['security', 'agent_access'], 'E103', 'must be a mapping {push, network, secrets}');
+  keys(ctx, ['security', 'agent_access'], aa, ['push', 'network', 'secrets']);
   if (s.allow_push !== undefined) ctx.err(['security', 'allow_push'], 'E108', 'pushing is set per actor: give the actor that may push `push: true` (SAF-5)');
   const u = s.unsafe_agent_args ?? 'refuse';
   if (u !== 'refuse' && u !== 'allow') ctx.err(['security', 'unsafe_agent_args'], 'E103', 'must be refuse or allow');
@@ -491,7 +495,18 @@ function buildSecurity(ctx: Ctx, v: unknown): Workflow['security'] {
     env_deny: s.env_deny === undefined ? ['*TOKEN*', '*SECRET*', '*PASSWORD*', '*_KEY', 'AWS_*'] : strList(ctx, ['security', 'env_deny'], s.env_deny),
     agent_disallowed_commands: strList(ctx, ['security', 'agent_disallowed_commands'], s.agent_disallowed_commands),
     pretrust_workspaces: s.pretrust_workspaces !== false,
+    agent_access: {
+      push: bool(ctx, ['security', 'agent_access', 'push'], aa.push),
+      network: bool(ctx, ['security', 'agent_access', 'network'], aa.network),
+      secrets: bool(ctx, ['security', 'agent_access', 'secrets'], aa.secrets),
+    },
   };
+}
+
+/** SAF-6: an actor's own push/network/secrets keys, else security.agent_access. */
+function access(ctx: Ctx, p: Path, a: Obj, security: Workflow['security']): Access {
+  const d = security.agent_access;
+  return { push: bool(ctx, [...p, 'push'], a.push, d.push), network: bool(ctx, [...p, 'network'], a.network, d.network), secrets: bool(ctx, [...p, 'secrets'], a.secrets, d.secrets) };
 }
 
 export const UNSAFE_AGENT_ARGS = ['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--yolo'];
@@ -518,7 +533,7 @@ function buildActors(
       keys(ctx, p, a, ['human', 'description']);
       out[id] = { id, kind: 'human', description: str(ctx, [...p, 'description'], a.description) };
     } else if (a.run !== undefined) {
-      keys(ctx, p, a, ['run', 'timeout', 'idempotent', 'writes', 'env', 'push']);
+      keys(ctx, p, a, ['run', 'timeout', 'idempotent', 'writes', 'env', 'push', 'network', 'secrets']);
       const run = cmd(ctx, [...p, 'run'], a.run);
       out[id] = {
         id,
@@ -528,10 +543,10 @@ function buildActors(
         idempotent: a.idempotent === true,
         writes: a.writes === undefined ? undefined : strList(ctx, [...p, 'writes'], a.writes),
         env: strMap(ctx, [...p, 'env'], a.env),
-        push: bool(ctx, [...p, 'push'], a.push),
+        ...access(ctx, p, a, security),
       };
     } else if (a.adapter !== undefined || a.model !== undefined || a.command !== undefined || a.mock !== undefined) {
-      keys(ctx, p, a, ['adapter', 'model', 'permissions', 'args', 'per_level', 'command', 'mock', 'writes', 'env', 'push', 'keep_env']);
+      keys(ctx, p, a, ['adapter', 'model', 'permissions', 'args', 'per_level', 'command', 'mock', 'writes', 'env', 'push', 'network', 'secrets', 'keep_env']);
       const adapter = str(ctx, [...p, 'adapter'], a.adapter) ?? 'claude';
       if (!BUILTIN_ADAPTERS.includes(adapter) && !adapters[adapter])
         ctx.err([...p, 'adapter'], 'E104', `unknown adapter '${adapter}'`);
@@ -557,7 +572,7 @@ function buildActors(
         mock: a.mock === undefined ? undefined : homePath(ctx, [...p, 'mock'], a.mock),
         writes: a.writes === undefined ? undefined : strList(ctx, [...p, 'writes'], a.writes),
         env: strMap(ctx, [...p, 'env'], a.env),
-        push: bool(ctx, [...p, 'push'], a.push),
+        ...access(ctx, p, a, security),
         keep_env: strList(ctx, [...p, 'keep_env'], a.keep_env),
       };
     } else ctx.err(p, 'E103', 'cannot tell the actor kind: give adapter/model (agent), run (script) or human: true');

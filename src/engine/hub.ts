@@ -97,12 +97,15 @@ export class Hub {
         : `You coordinate ${item?.name} (WI-${item?.id}). tcb informs you of events; use the tcb_* tools.`;
     const permissions = role === 'helper' || (role === 'coordinator' && host.edits === 'never') ? 'read_only' : actor.permissions;
     const push = actor.push && role !== 'helper';
+    const network = actor.network && role !== 'helper';
     return {
       adapter,
       push,
+      network,
       launch: buildLaunch({
         actor,
         push,
+        network,
         adapter,
         adapterDef: g.adapters[adapter],
         level: item?.autonomy ?? g.autonomy.default,
@@ -110,7 +113,7 @@ export class Hub {
         prompt: [base.trim(), intro, extraPrompt ?? ''].filter(Boolean).join('\n\n'),
         resume,
         home: this.e.home,
-        env: this.e.baseEnv(item, sid, true, { push: actor.push && role !== 'helper', keep: actor.keep_env }),
+        env: this.e.baseEnv(item, sid, true, { push, secrets: actor.secrets && role !== 'helper', keep: actor.keep_env }),
         disallowed: g.security.agent_disallowed_commands,
         mockFile: actor.mock,
         role,
@@ -141,9 +144,9 @@ export class Hub {
       await this.hibernate(victim.id);
     }
     const prev = this.e.store.session(sid);
-    const { adapter, launch, permissions, push } = this.hostLaunch('coordinator', host, item, sid, wake ? (prev?.agent_session ?? null) : null);
+    const { adapter, launch, permissions, push, network } = this.hostLaunch('coordinator', host, item, sid, wake ? (prev?.agent_session ?? null) : null);
     this.e.spawnSession(
-      { id: sid, item_id: itemId, role: 'coordinator', name: 'coordinator', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions, push, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) } },
+      { id: sid, item_id: itemId, role: 'coordinator', name: 'coordinator', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions, push, network, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) } },
       launch.argv,
       item.workspace ?? this.e.home,
       launch.env,
@@ -551,13 +554,15 @@ export class Hub {
     const command = String(args.command ?? '');
     if (tool === 'Bash' && command) {
       const push = row.flags.push === true;
-      const deny = [...remoteDenied(push), ...this.e.global().security.agent_disallowed_commands];
+      const network = row.flags.network === true;
+      const deny = [...remoteDenied(push, network), ...this.e.global().security.agent_disallowed_commands];
       const words = command.split(/[;&|()\s]+/).filter(Boolean);
       const bad = words.find((w) => deny.includes(w.split('/').pop() as string));
       if (bad) return { allow: false, reason: `tcb: '${bad}' is not allowed for agents` };
-      if (/\bgit\s+clone\b/.test(command)) return { allow: false, reason: 'tcb: agents never clone' };
-      if (!push && /\bgit\s+(push|fetch|pull)\b/.test(command))
-        return { allow: false, reason: 'tcb: this agent may not push, fetch or pull (give its actor push: true to allow it)' };
+      if (!network && /\bgit\s+clone\b/.test(command)) return { allow: false, reason: 'tcb: this agent may not clone (give its actor network: true to allow it)' };
+      if (!push && /\bgit\s+push\b/.test(command)) return { allow: false, reason: 'tcb: this agent may not push (give its actor push: true to allow it)' };
+      if (!push && !network && /\bgit\s+(fetch|pull)\b/.test(command))
+        return { allow: false, reason: 'tcb: this agent may not fetch or pull (give its actor push: true or network: true to allow it)' };
     }
     const editing = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool);
     if (!editing) return { allow: true };

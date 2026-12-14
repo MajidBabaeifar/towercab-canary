@@ -20,8 +20,9 @@ export function promptPatterns(adapter: string, configured: string[] | undefined
 /** Remote tools agents may never run (SAF-3); a push actor may still use gh (SAF-5). */
 export const REMOTE_COMMANDS = ['glab', 'gh', 'curl', 'wget', 'ssh', 'scp', 'rsync', 'nc', 'ncat', 'telnet', 'ftp', 'sftp'];
 
-/** The remote tools denied to a session: all of them, or all but gh for a push actor (SAF-5). */
-export function remoteDenied(push: boolean): string[] {
+/** The remote tools denied to a session: none with network (SAF-6), all but gh for a push actor (SAF-5), else all. */
+export function remoteDenied(push: boolean, network = false): string[] {
+  if (network) return [];
   return push ? REMOTE_COMMANDS.filter((c) => c !== 'gh') : REMOTE_COMMANDS;
 }
 
@@ -42,6 +43,8 @@ export interface LaunchInput {
   role: string;
   /** SAF-5: this session may push, fetch, pull and use gh */
   push?: boolean;
+  /** SAF-6: this session may use remote tools and the network */
+  network?: boolean;
 }
 
 export interface Launch {
@@ -83,9 +86,10 @@ export function buildLaunch(i: LaunchInput): Launch {
       const mcp = {
         mcpServers: { tcb: { command: process.execPath, args: [...NODE_ARGS, TCB_MAIN, 'mcp'], env: pick(env, ['TCB_URL', 'TCB_TOKEN', 'TCB_SESSION', 'TCB_HOME']) } },
       };
-      const deny = [...remoteDenied(!!i.push), ...i.disallowed].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`]);
-      if (!i.push) deny.push('Bash(git push:*)', 'Bash(git fetch:*)', 'Bash(git pull:*)');
-      deny.push('Bash(git clone:*)', 'WebFetch');
+      const deny = [...remoteDenied(!!i.push, !!i.network), ...i.disallowed].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`]);
+      if (!i.push) deny.push('Bash(git push:*)');
+      if (!i.push && !i.network) deny.push('Bash(git fetch:*)', 'Bash(git pull:*)');
+      if (!i.network) deny.push('Bash(git clone:*)', 'WebFetch');
       // read_only: Claude's normal mode, but no file edits (plan mode would ask before every tcb tool)
       if (perms === 'read_only') deny.push(...EDIT_TOOLS);
       const settings = {
