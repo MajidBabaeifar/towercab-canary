@@ -25,6 +25,8 @@ export interface Live {
   lastInputAt: number;
   personInputAt: number;
   tail: string;
+  cols: number;
+  rows: number;
   write(data: string): void;
   resize(cols: number, rows: number): void;
   kill(signal?: string): void;
@@ -72,6 +74,8 @@ export class Sessions extends EventEmitter {
       lastInputAt: 0,
       personInputAt: 0,
       tail: '',
+      cols: o.cols ?? 120,
+      rows: o.rows ?? 32,
       write: (d) => {
         s.lastInputAt = Date.now();
         p.write(d);
@@ -79,6 +83,8 @@ export class Sessions extends EventEmitter {
       resize: (c, r) => {
         try {
           p.resize(Math.max(2, c), Math.max(2, r));
+          s.cols = Math.max(2, c);
+          s.rows = Math.max(2, r);
         } catch {
           /* already exited */
         }

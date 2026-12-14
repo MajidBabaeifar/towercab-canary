@@ -12,7 +12,7 @@ const EXAMPLE = resolve('examples/delivery');
 
 /** A copy of the example with its own demo repo. */
 function exampleHome(): string {
-  const home = join(mkdtempSync(join(tmpdir(), 'wf-delivery-')), 'delivery');
+  const home = join(mkdtempSync(join(tmpdir(), 'tc-delivery-')), 'delivery');
   cpSync(EXAMPLE, home, { recursive: true, filter: (s) => !/\/(run|demo-repo)(\/|$)/.test(s.slice(EXAMPLE.length)) });
   execFileSync(process.execPath, [join(home, 'tools', 'make-demo-repo.mjs')], { stdio: 'ignore' });
   return home;
@@ -96,7 +96,7 @@ test('delivery: scope_grew restarts the route', async () => {
 
 test('delivery: scripts write jsonl records', () => {
   const home = exampleHome();
-  const env = { ...process.env, WF_HOME: home, WF_ITEM: 'WI-9', WF_MODE: 'mock', WF_ITEM_FIELDS: JSON.stringify({ mock_pipeline: ['red', 'pass'] }) };
+  const env = { ...process.env, TC_HOME: home, TC_ITEM: 'WI-9', TC_MODE: 'mock', TC_ITEM_FIELDS: JSON.stringify({ mock_pipeline: ['red', 'pass'] }) };
   const node = (script: string, ...args: string[]) => execFileSync(process.execPath, [join(home, 'scripts', script), ...args], { env, encoding: 'utf8' }).trim();
   assert.equal(node('tracker.mjs', 'set', 'In', 'Review'), 'WI-9: In Review');
   assert.equal(node('pipeline.mjs'), 'red');
@@ -125,4 +125,10 @@ test('explain: a decision says why the item is there and where each choice leads
   } finally {
     await b.close();
   }
+});
+
+test('examples: the github flow is valid', () => {
+  const r = loadWorkflowFile(resolve('examples/github'));
+  assert.deepEqual(r.diagnostics.filter((d) => d.severity === 'error'), []);
+  assert.equal((r.workflow?.actors.shipper as { push: boolean }).push, true);
 });

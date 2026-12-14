@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { loadWorkflowText } from '../src/config/load.ts';
 import { filterEnv } from '../src/sessions.ts';
-import { tmpHome, wf } from './helpers.ts';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildLaunch } from '../src/adapters.ts';
+import type { AgentActor } from '../src/config/types.ts';
+import type { SessionRow } from '../src/store.ts';
+import { boot, gitRepo, tmpHome, wf } from './helpers.ts';
 
 test('security: env deny filters secrets', () => {
   const out = filterEnv({ PATH: '/bin', GITHUB_TOKEN: 'x', MY_SECRET: 'y', DB_PASSWORD: 'z', OPENAI_API_KEY: 'k', AWS_REGION: 'eu', HOME: '/h' }, ['*TOKEN*', '*SECRET*', '*PASSWORD*', '*_KEY', 'AWS_*']);
@@ -26,12 +33,12 @@ test('security: claude sessions start in pre-trusted workspaces', async () => {
   const { join } = await import('node:path');
   const { ownedByWf, trustFolder } = await import('../src/claude-trust.ts');
   const { boot, until } = await import('./helpers.ts');
-  const cfgDir = mkdtempSync(join(tmpdir(), 'wf-claude-cfg-'));
+  const cfgDir = mkdtempSync(join(tmpdir(), 'tc-claude-cfg-'));
   const file = join(cfgDir, '.claude.json');
   writeFileSync(file, JSON.stringify({ theme: 'dark', projects: { '/elsewhere': { hasTrustDialogAccepted: false, lastCost: 1 } } }));
   const prev = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = cfgDir;
-  // a stand-in for the claude CLI: `sh -c "sleep 30"` ignores the flags wf adds
+  // a stand-in for the claude CLI: `sh -c "sleep 30"` ignores the flags tc adds
   const home = tmpHome(
     wf(`actors:
   agent: { adapter: claude, command: [sh, -c, "sleep 30"] }
@@ -42,7 +49,6 @@ stages: [{ id: a, gate: [{ approval: { id: G } }] }]
   try {
     const it = b.e.create({ title: 'trusted' });
     await until(() => (JSON.parse(readFileSync(file, 'utf8')).projects[it.workspace as string] ?? {}).hasTrustDialogAccepted === true, 8000, 'trust entry');
-    await until(() => JSON.parse(readFileSync(file, 'utf8')).projects[home]?.hasTrustDialogAccepted === true, 8000, 'home (global agent) trusted');
     const cfg = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(cfg.theme, 'dark');
     assert.deepEqual(cfg.projects['/elsewhere'], { hasTrustDialogAccepted: false, lastCost: 1 });
@@ -66,4 +72,59 @@ test('security: agents do not inherit a parent Claude Code session', async () =>
   assert.deepEqual(Object.keys(inside).sort(), ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CONFIG_DIR', 'PATH']);
   const outside = dropParentClaudeEnv({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: '9', PATH: '/bin' });
   assert.deepEqual(Object.keys(outside).sort(), ['CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'PATH']);
+});
+
+const claudeActor = (push: boolean): AgentActor => ({ id: 'a', kind: 'agent', adapter: 'claude', permissions: 'edit', args: [], per_level: {}, env: {}, push, keep_env: [] });
+const denyOf = (push: boolean): string[] => {
+  const l = buildLaunch({ actor: claudeActor(push), adapter: 'claude', level: 'a1', prompt: 'p', home: '/h', env: {}, disallowed: [], role: 'step', push });
+  return JSON.parse(l.argv[l.argv.indexOf('--settings') + 1]).permissions.deny;
+};
+const sessionRow = (push: boolean) => ({ id: 's', item_id: 1, role: 'step', name: 'build', flags: { permissions: 'edit', push } }) as unknown as SessionRow;
+
+/** a repo with a bare remote; returns whether `git push` with this env reached it */
+function pushes(env: Record<string, string>): boolean {
+  const root = mkdtempSync(join(tmpdir(), 'tc-push-'));
+  const remote = join(root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  const repo = gitRepo(join(root, 'repo'));
+  execFileSync('git', ['remote', 'add', 'origin', remote], { cwd: repo });
+  spawnSync('git', ['push', '-q', 'origin', 'main'], { cwd: repo, env, encoding: 'utf8' });
+  return spawnSync('git', ['rev-parse', '--verify', '-q', 'refs/heads/main'], { cwd: remote }).status === 0;
+}
+
+test('security: a push actor can push and use gh', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\nstages: [{ id: a }]\n`)));
+  const prev = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = 'secret-for-gh';
+  try {
+    assert.equal(pushes(b.e.baseEnv(null, 's', true, { push: true })), true);
+    assert.equal(b.e.baseEnv(null, 's', true, { push: true, keep: ['GH_TOKEN'] }).GH_TOKEN, 'secret-for-gh');
+    const deny = denyOf(true);
+    assert.ok(!deny.includes('Bash(gh:*)') && !deny.includes('Bash(git push:*)'));
+    assert.ok(deny.includes('Bash(curl:*)') && deny.includes('Bash(git clone:*)'));
+    assert.equal(b.hub.canEdit(sessionRow(true), { tool: 'Bash', command: 'git push -u origin HEAD && gh pr create --fill' }).allow, true);
+    assert.equal(b.hub.canEdit(sessionRow(true), { tool: 'Bash', command: 'curl https://example.invalid' }).allow, false);
+  } finally {
+    if (prev === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = prev;
+    await b.close();
+  }
+});
+
+test('security: other actors still cannot push', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\nstages: [{ id: a }]\n`)));
+  const prev = process.env.GH_TOKEN;
+  process.env.GH_TOKEN = 'secret-for-gh';
+  try {
+    assert.equal(pushes(b.e.baseEnv(null, 's', true)), false);
+    assert.equal(b.e.baseEnv(null, 's', true).GH_TOKEN, undefined);
+    const deny = denyOf(false);
+    assert.ok(deny.includes('Bash(gh:*)') && deny.includes('Bash(git push:*)'));
+    assert.equal(b.hub.canEdit(sessionRow(false), { tool: 'Bash', command: 'gh pr create' }).allow, false);
+    assert.match(b.hub.canEdit(sessionRow(false), { tool: 'Bash', command: 'git push origin HEAD' }).reason ?? '', /push: true/);
+  } finally {
+    if (prev === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = prev;
+    await b.close();
+  }
 });

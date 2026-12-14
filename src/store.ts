@@ -1,4 +1,4 @@
-// SQLite state under <home>/run/wf.db (ENG-13).
+// SQLite state under <home>/run/tc.db (ENG-13).
 
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -294,6 +294,9 @@ export class Store {
   }
   findDecision(item: number, kind: string, entry: number, ref: string): Decision | undefined {
     return this.one<Decision>('decisions', 'SELECT * FROM decisions WHERE item_id = ? AND kind = ? AND entry = ? AND ref = ? ORDER BY id DESC LIMIT 1', item, kind, entry, ref);
+  }
+  decisions(item: number): Decision[] {
+    return this.all<Decision>('decisions', 'SELECT * FROM decisions WHERE item_id = ? ORDER BY id', item);
   }
   openDecisions(item?: number): Decision[] {
     return item === undefined

@@ -2,8 +2,8 @@
 import { execFileSync } from 'node:child_process';
 import { fixture, mode, record } from './lib.mjs';
 
-const ws = process.env.WF_WORKSPACE ?? process.cwd();
-const base = process.env.WF_BASE_BRANCH ?? 'main';
+const ws = process.env.TC_WORKSPACE ?? process.cwd();
+const base = process.env.TC_BASE_BRANCH ?? 'main';
 let deleted = [];
 if (mode === 'mock') deleted = fixture('test_guard', 'pass') === 'pass' ? [] : ['tests/removed.test.js'];
 else {

@@ -1,4 +1,4 @@
-// The wf page (UI-1..UI-9): items by section on the left; on the right the item's identity, a
+// The tc page (UI-1..UI-9): items by section on the left; on the right the item's identity, a
 // decision card when it is your move, session tabs (Outputs, the coordinator's real terminal, step
 // agents and scripts) and the chosen view.
 
@@ -44,9 +44,8 @@ type SessionView = {
   exit_code: number | null;
 };
 type State = {
-  workflow: { name: string; version: number; levels: string[] } | null;
+  workflow: { name: string; version: number; levels: string[]; level_notes: Record<string, string> } | null;
   invalid: string[] | null;
-  global: SessionView | null;
   sections: { id: string; title: string; items: Row[] }[];
   your_move: number;
   counts: { working: number };
@@ -124,10 +123,9 @@ function wsSend(m: unknown) {
   else queue.push(s);
 }
 
-/** #/<item>, #/<item>/outputs, #/<item>/<session>, #/global (UI-7). */
-function parseHash(): { item?: string; tab?: string; global?: boolean } {
+/** #/<item>, #/<item>/outputs, #/<item>/<session> (UI-7). */
+function parseHash(): { item?: string; tab?: string } {
   const [, a, b] = location.hash.split('/');
-  if (a === 'global') return { global: true };
   return a ? { item: decodeURIComponent(a), tab: b ? decodeURIComponent(b) : undefined } : {};
 }
 
@@ -248,7 +246,7 @@ function Term({ session, view }: { session: string; view?: SessionView }) {
     };
   }, [session]);
   const v = info.view ?? view;
-  const host = v?.role === 'coordinator' || v?.role === 'global';
+  const host = v?.role === 'coordinator';
   const wake = () => api('POST', `/api/sessions/${session}/send`, { text: '', submit: true }).catch(() => {});
   return (
     <div class="pane">
@@ -262,7 +260,7 @@ function Term({ session, view }: { session: string; view?: SessionView }) {
       {!info.live && v?.glyph === 'asleep' && (
         <div class="overlay">
           <G s="asleep" />
-          <span>{host ? `${v.name === 'global' ? 'The global agent' : 'The coordinator'} is asleep. It wakes when you type, or now:` : 'This session is asleep.'}</span>
+          <span>{host ? 'The coordinator is asleep. It wakes when you type, or now:' : 'This session is asleep.'}</span>
           <span class="spacer" />
           <button class="primary" onClick={wake}>
             Wake
@@ -273,7 +271,7 @@ function Term({ session, view }: { session: string; view?: SessionView }) {
         <div class="overlay bad">
           <G s="crashed" />
           <span>
-            {v.name} exited{v.exit_code !== null ? ` with code ${v.exit_code}` : ''}. wf restarts a crashed coordinator up to 3 times.
+            {v.name} exited{v.exit_code !== null ? ` with code ${v.exit_code}` : ''}. tc restarts a crashed coordinator up to 3 times.
           </span>
           <span class="spacer" />
           {host && <button onClick={wake}>Restart</button>}
@@ -577,7 +575,7 @@ function DecisionCard({ d, refresh, openSession }: { d: Detail; refresh: () => v
 
 // ------------------------------------------------------------ header (identity + actions menu)
 
-function Header({ d, refresh, levels }: { d: Detail; refresh: () => void; levels: string[] }) {
+function Header({ d, refresh, levels, notes }: { d: Detail; refresh: () => void; levels: string[]; notes: Record<string, string> }) {
   const [open, setOpen] = useState(false);
   const op = async (action: string, args: string[] = []) => {
     setOpen(false);
@@ -600,7 +598,7 @@ function Header({ d, refresh, levels }: { d: Detail; refresh: () => void; levels
         {d.route_title} · {final ? d.status : d.stage_title}
         {final ? '' : visitText(d.visit, d.max_visits)}
       </span>
-      <span class="chip" title="autonomy">
+      <span class="chip" title={notes[d.autonomy] ? `autonomy ${d.autonomy}: ${notes[d.autonomy]}` : 'autonomy'}>
         {d.autonomy}
       </span>
       <span class="spacer" />
@@ -614,7 +612,7 @@ function Header({ d, refresh, levels }: { d: Detail; refresh: () => void; levels
               {d.status === 'blocked' && <button onClick={() => op('resume')}>Resume</button>}
               <button onClick={() => { const s = ask('Go to which stage?'); if (s) void op('goto', [s]); }}>Go to stage…</button>
               <button onClick={() => { const s = ask('Rerun which step of this stage?'); if (s) void op('rerun', [s]); }}>Rerun a step…</button>
-              <button onClick={() => { const s = ask(`Autonomy level (${levels.join(', ')}):`); if (s) void op('set_autonomy', [s]); }}>Set autonomy…</button>
+              <button onClick={() => { const s = ask(`Autonomy level:\n${levels.map((l) => `${l}${notes[l] ? ` — ${notes[l]}` : ''}`).join('\n')}`); if (s) void op('set_autonomy', [s]); }}>Set autonomy…</button>
               <button onClick={() => op('escalate')}>Escalate next approval</button>
               <button onClick={() => { const s = ask('Note:'); if (s) void op('note', [s]); }}>Add a note…</button>
               <button onClick={() => op('cancel')}>Cancel item</button>
@@ -632,7 +630,7 @@ function App() {
   const [state, setState] = useState<State | null>(null);
   const [route, setRoute] = useState(parseHash());
   const [detail, setDetail] = useState<Detail | null>(null);
-  const [width, setWidth] = useState(Number(localStorage.getItem('wf.sidebar') ?? 360));
+  const [width, setWidth] = useState(Number(localStorage.getItem('tc.sidebar') ?? 360));
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ done: true });
   const [line, setLine] = useState('');
   const [createErr, setCreateErr] = useState('');
@@ -667,8 +665,26 @@ function App() {
   }, [load]);
 
   useEffect(() => {
-    document.title = state?.your_move ? `(${state.your_move}) wf` : 'wf';
+    document.title = state?.your_move ? `(${state.your_move}) tc` : 'tc';
   }, [state?.your_move]);
+
+  // a system notification when an item newly needs you (UI-10)
+  const seen = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const ym = state?.sections.find((s) => s.id === 'your_move')?.items ?? [];
+    const keys = new Set(ym.map((r) => r.key));
+    const prev = seen.current;
+    seen.current = keys;
+    if (!prev || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    for (const r of ym) {
+      if (prev.has(r.key)) continue;
+      const n = new Notification(`${r.ext_key ?? r.key} needs you`, { body: `${r.title}: ${r.reason}`, tag: r.key });
+      n.onclick = () => {
+        focus();
+        go(`/${r.key}`);
+      };
+    }
+  }, [state]);
 
   const rows = useMemo(() => (state?.sections ?? []).flatMap((s) => (collapsed[s.id] ? [] : s.items)), [state, collapsed]);
   const go = (h: string) => {
@@ -703,7 +719,6 @@ function App() {
         if (next) go(`/${next.key}`);
       } else if (e.key === 'ArrowDown') rows[idx + 1] && go(`/${rows[idx + 1].key}`);
       else if (e.key === 'ArrowUp') rows[Math.max(0, idx - 1)] && go(`/${rows[Math.max(0, idx - 1)].key}`);
-      else if (k === 'g') go('/global');
       else if (k === 'o' && detail) go(`/${detail.id}/outputs`);
       else if (/^Digit[0-9]$/.test(e.code) && detail) {
         const n = Number(e.code.slice(5));
@@ -727,7 +742,7 @@ function App() {
     const up = () => {
       removeEventListener('mousemove', move);
       removeEventListener('mouseup', up);
-      localStorage.setItem('wf.sidebar', String(w));
+      localStorage.setItem('tc.sidebar', String(w));
     };
     addEventListener('mousemove', move);
     addEventListener('mouseup', up);
@@ -750,15 +765,9 @@ function App() {
     <div class="app">
       <div class="body">
         <div class="sidebar" style={{ width: `${width}px` }}>
-          {state?.invalid && <div class="banner">Workflow invalid; still running the last valid version. Fix it, then wf reload:{'\n'}{state.invalid.slice(0, 6).join('\n')}</div>}
+          {state?.invalid && <div class="banner">Workflow invalid; still running the last valid version. Fix it, then tc reload:{'\n'}{state.invalid.slice(0, 6).join('\n')}</div>}
           <div class="list">
-            <div class={`row global-row ${route.global ? 'sel' : ''}`} onClick={() => go('/global')}>
-              <div class="l1">
-                <G s={state?.global?.glyph ?? 'asleep'} />
-                <span class="title">Global agent</span>
-                <span class="age">{state?.workflow ? `${state.workflow.name} v${state.workflow.version}` : ''}</span>
-              </div>
-            </div>
+            <div class="flow-row">{state?.workflow ? `${state.workflow.name} · v${state.workflow.version}` : 'no workflow loaded'}</div>
             {state?.sections.map((s) => (
               <div>
                 <div class="section-title" onClick={() => setCollapsed({ ...collapsed, [s.id]: !collapsed[s.id] })}>
@@ -778,17 +787,9 @@ function App() {
         </div>
         <div class="resizer" onMouseDown={startResize} />
         <div class="main">
-          {route.global ? (
+          {detail ? (
             <>
-              <div class="header">
-                <span class="title">Global agent</span>
-                <span class="meta">sees and steers every item</span>
-              </div>
-              <Term key="global" session="global" view={state?.global ?? undefined} />
-            </>
-          ) : detail ? (
-            <>
-              <Header d={detail} refresh={() => void load()} levels={state?.workflow?.levels ?? []} />
+              <Header d={detail} refresh={() => void load()} levels={state?.workflow?.levels ?? []} notes={state?.workflow?.level_notes ?? {}} />
               <DecisionCard d={detail} refresh={() => void load()} openSession={openSession} />
               <div class="tabs">
                 <div class={`tab ${tab === 'outputs' ? 'sel' : ''}`} onClick={() => go(`/${detail.id}/outputs`)}>
@@ -828,9 +829,6 @@ function App() {
         </span>
         <span>
           <kbd>Ctrl+Shift+0</kbd> coordinator · <kbd>1–9</kbd> sessions
-        </span>
-        <span>
-          <kbd>Ctrl+Shift+G</kbd> global agent
         </span>
       </div>
     </div>

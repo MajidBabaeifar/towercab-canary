@@ -1,26 +1,26 @@
-// The mock adapter (AGT-2): a scripted fake agent that talks to wf through the same tools a real
+// The mock adapter (AGT-2): a scripted fake agent that talks to tc through the same tools a real
 // agent uses. Its script comes from the actor's `mock` file, the item's `mock.<step>` field, or a
 // default that submits a minimal valid output.
 
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 
-const url = process.env.WF_URL ?? '';
-const token = process.env.WF_TOKEN ?? '';
-const session = process.env.WF_SESSION ?? '';
-const role = process.env.WF_MOCK_ROLE ?? 'step';
+const url = process.env.TC_URL ?? '';
+const token = process.env.TC_TOKEN ?? '';
+const session = process.env.TC_SESSION ?? '';
+const role = process.env.TC_MOCK_ROLE ?? 'step';
 
 async function tool(name: string, args: unknown = {}): Promise<Record<string, unknown>> {
   const r = await fetch(`${url}/api/agent/${name}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'x-wf-session': session },
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'x-tc-session': session },
     body: JSON.stringify(args),
   });
   return (await r.json()) as Record<string, unknown>;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const scale = Number(process.env.WF_TIME_SCALE ?? '1');
+const scale = Number(process.env.TC_TIME_SCALE ?? '1');
 
 type Action =
   | { say: string }
@@ -66,14 +66,14 @@ async function lines(onLine: (l: string) => Promise<void> | void) {
 
 async function host() {
   const who = role === 'global' ? 'global agent' : role === 'helper' ? 'helper' : 'coordinator';
-  console.log(`[mock ${who}] ready. Type to talk; informs from wf appear here.\r`);
+  console.log(`[mock ${who}] ready. Type to talk; informs from tc appear here.\r`);
   await lines((l) => {
     console.log(`[mock ${who}] noted: ${l.slice(0, 200)}\r`);
   });
 }
 
 async function step() {
-  const ctx = (await tool('wf_context')) as {
+  const ctx = (await tool('tc_context')) as {
     item?: { name?: string; fields?: Record<string, unknown> };
     stage?: string;
     step?: string;
@@ -95,14 +95,14 @@ async function step() {
   for (const a of script) {
     if ('say' in a) console.log(`[mock agent] ${a.say}\r`);
     else if ('sleep' in a) await sleep(a.sleep / scale);
-    else if ('ask' in a) console.log(`[mock agent] asked: ${JSON.stringify(await tool('wf_ask', { question: a.ask }))}\r`);
+    else if ('ask' in a) console.log(`[mock agent] asked: ${JSON.stringify(await tool('tc_ask', { question: a.ask }))}\r`);
     else if ('exit' in a) process.exit(a.exit);
     else {
       const outputs: Record<string, unknown> = {};
       for (const [k, s] of Object.entries(ctx.outputs ?? {})) outputs[k] = schemaExample(s);
       for (const [k, v] of Object.entries(a.submit ?? {})) outputs[k] = v;
       for (let i = 0; i < 20; i++) {
-        const r = await tool('wf_submit', { outputs, outcome: a.outcome });
+        const r = await tool('tc_submit', { outputs, outcome: a.outcome });
         console.log(`[mock agent] submit: ${String(r.message ?? r.error ?? '')}\r`);
         if (r.retry_after_ms) {
           await sleep(Number(r.retry_after_ms));
@@ -112,7 +112,7 @@ async function step() {
       }
     }
   }
-  // stay available until wf stops the session
+  // stay available until tc stops the session
   await lines((l) => {
     console.log(`[mock agent] heard: ${l}\r`);
   });

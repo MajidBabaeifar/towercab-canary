@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fixture, mode, record } from './lib.mjs';
 
-const ws = process.env.WF_WORKSPACE ?? process.cwd();
+const ws = process.env.TC_WORKSPACE ?? process.cwd();
 let ok;
 if (mode === 'mock') ok = fixture('checks', 'pass') === 'pass';
 else if (existsSync(join(ws, 'package.json'))) ok = spawnSync('npm', ['test', '--silent'], { cwd: ws, stdio: 'inherit' }).status === 0;

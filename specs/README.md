@@ -1,9 +1,9 @@
 # Specs
 
-These files say what wf does. They are the source of truth: the code follows them, and a behaviour
+These files say what tc does. They are the source of truth: the code follows them, and a behaviour
 change starts here, in the same commit as the code.
 
-The base is the note *wf: short spec (as implemented)*. Features taken over from Towercab are added
+The base is the note *wf: short spec (as implemented)* ([docs/base-note.md](../docs/base-note.md)), with wf renamed to tc. Features taken over from Towercab are added
 one by one, each as new rows in these files.
 
 ## How a requirement is written
@@ -20,8 +20,8 @@ Status line: `Draft` = agreed, not built. `Live: <IDs>` lists the built rows.
 |---|---|---|
 | [workflow.md](workflow.md) | WF | The workflow YAML: keys, sources, actors, routes, stages, steps, gates, edges, expressions, validation |
 | [engine.md](engine.md) | ENG | Items, stage runs, failures, workspaces, admission, timers, versions, restart, sections, operator actions |
-| [agents.md](agents.md) | AGT | Sessions and adapters, the coordinator, the global agent, MCP tools, the owner's-word rule |
-| [ui.md](ui.md) | UI | The browser page: sidebar, header, terminal, shortcuts, deep links |
-| [cli.md](cli.md) | CLI | The `wf` command |
-| [safety.md](safety.md) | SAF | Local-only server, token, no pushing, no remote tools, env filtering |
+| [agents.md](agents.md) | AGT | Sessions and adapters, the coordinator, MCP tools, the owner's-word rule |
+| [ui.md](ui.md) | UI | The page (desktop app or browser): sidebar, header, terminal, shortcuts, deep links |
+| [cli.md](cli.md) | CLI | The `tc` command |
+| [safety.md](safety.md) | SAF | Local-only server, token, pushing only where allowed, no remote tools, env filtering |
 | [delivery.md](delivery.md) | DEL | The delivery example in `examples/delivery` |

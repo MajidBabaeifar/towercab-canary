@@ -1,4 +1,4 @@
-// The wf command (CLI-1, CLI-2). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running.
+// The tc command (CLI-1..CLI-4). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -12,10 +12,13 @@ import { WfServer } from '../server/server.ts';
 import { Sessions } from '../sessions.ts';
 import { Store } from '../store.ts';
 import { Clock } from '../util/clock.ts';
+import { parseDuration } from '../util/duration.ts';
+import { GUIDE, installSkill, matches, type Row, screenText, startServer, stopServer, type WaitFor } from './headless.ts';
 
 class Usage extends Error {}
 class NoServer extends Error {}
 class ServerError extends Error {}
+class TimedOut extends Error {}
 
 interface Args {
   pos: string[];
@@ -52,9 +55,11 @@ export function parseArgs(argv: string[]): Args {
   return out;
 }
 
-const HELP = `wf [--home dir] [--json] <command>
+const HELP = `tc [--home dir] [--json] <command>
 
   serve [--port 7420] [--open] [--time-scale f] [--adapter-override a=mock] [--workflow f]
+  start [serve options] | stop                            (the server in the background)
+  app [serve options]                                     (the desktop app; starts the server)
   validate [--workflow f]
   reload | status
   items [--section s] [--stage s] [--status s]
@@ -62,15 +67,29 @@ const HELP = `wf [--home dir] [--json] <command>
   create --title T [--key K] [--autonomy a2] [--label l] [--repo p] [--workflow w] [--source s]
   create --line "a3 KEY title"
   load <source> [--repo p]
-  attach <item|session|global> [--child step] [--ro]      (Ctrl-] detaches)
+  attach <item|session> [--child step] [--ro]             (Ctrl-] detaches)
   send <target> "text" [--child step] [--no-submit]
   approve <item> [--comment c] | reject <item> --comment c | decide <item> <choice> [--comment c] | done <item>
   op <item> <action> [args...] --reason r [--carry n=ref] [--to stage] [--if verdict_pass|always] [--rev n]
   log <item> [-f] | diff <item> [--attempt] [--stat] | purge <item> --yes
+  wait [item] [--for your_move|done|blocked] [--timeout PT30M]   (exit 4 on timeout)
+  screen <item|session> [--child step] [--lines n]
+  guide | skill install [--dir ~/.claude/skills]           (how a Claude session drives wf)
 `;
 
+/** The serve options of a start/app command line, passed on to `tc serve`. */
+function serveArgs(argv: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const k = argv[i];
+    if (['--port', '--time-scale', '--adapter-override', '--workflow'].includes(k)) out.push(k, argv[++i]);
+    else if (/^--(port|time-scale|adapter-override|workflow)=/.test(k)) out.push(k);
+  }
+  return out;
+}
+
 function homeOf(a: Args): string {
-  return resolve(String(a.flags.home ?? process.env.WF_HOME ?? '.'));
+  return resolve(String(a.flags.home ?? process.env.TC_HOME ?? '.'));
 }
 
 // ------------------------------------------------------------ client
@@ -78,7 +97,7 @@ function homeOf(a: Args): string {
 function conn(home: string): { base: string; token: string } {
   const sj = join(home, 'run', 'server.json');
   const tf = join(home, 'run', 'server.token');
-  if (!existsSync(sj) || !existsSync(tf)) throw new NoServer(`no wf server is running for ${home}`);
+  if (!existsSync(sj) || !existsSync(tf)) throw new NoServer(`no tc server is running for ${home}`);
   const { port } = JSON.parse(readFileSync(sj, 'utf8')) as { port: number };
   return { base: `http://127.0.0.1:${port}`, token: readFileSync(tf, 'utf8').trim() };
 }
@@ -93,7 +112,7 @@ async function api(home: string, method: string, path: string, body?: unknown): 
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new NoServer(`no wf server answers at ${c.base}`);
+    throw new NoServer(`no tc server answers at ${c.base}`);
   }
   const data = (await r.json().catch(() => ({}))) as { error?: string };
   if (!r.ok) throw new ServerError(data.error ?? `HTTP ${r.status}`);
@@ -130,7 +149,6 @@ function print(a: Args, data: unknown, human: () => string) {
 }
 
 async function resolveSession(home: string, target: string, child?: string): Promise<string> {
-  if (target === 'global') return 'global';
   if (!/^(WI-)?\d+$/i.test(target)) return target;
   const d = (await api(home, 'GET', `/api/items/${itemRef(target)}`)) as ItemDetail;
   if (!child) {
@@ -148,7 +166,7 @@ async function attach(home: string, session: string, ro: boolean) {
   const ws = new WebSocket(`${c.base.replace('http', 'ws')}/ws?token=${c.token}`, { headers: { origin: c.base } });
   await new Promise<void>((res, rej) => {
     ws.once('open', () => res());
-    ws.once('error', () => rej(new NoServer(`no wf server answers at ${c.base}`)));
+    ws.once('error', () => rej(new NoServer(`no tc server answers at ${c.base}`)));
   });
   ws.send(JSON.stringify({ t: 'attach', session, ro }));
   const stdin = process.stdin;
@@ -158,7 +176,7 @@ async function attach(home: string, session: string, ro: boolean) {
       const m = JSON.parse(String(raw)) as { t: string; data?: string; error?: string };
       if (m.t === 'replay' || m.t === 'data') process.stdout.write(m.data ?? '');
       else if (m.t === 'error') {
-        process.stderr.write(`wf: ${m.error}\n`);
+        process.stderr.write(`tc: ${m.error}\n`);
         res();
       }
     });
@@ -175,7 +193,7 @@ async function attach(home: string, session: string, ro: boolean) {
   if (stdin.isTTY) stdin.setRawMode(false);
   stdin.pause();
   ws.close();
-  process.stdout.write('\r\n[wf] detached\r\n');
+  process.stdout.write('\r\n[tc] detached\r\n');
 }
 
 // ------------------------------------------------------------ serve
@@ -189,11 +207,11 @@ async function serve(a: Args, home: string) {
   }
   const scale = Number(a.flags['time-scale'] ?? 1);
   if (!(scale > 0)) throw new Usage('--time-scale must be a positive number');
-  const store = new Store(join(home, 'run', 'wf.db'));
+  const store = new Store(join(home, 'run', 'tc.db'));
   const e = new Engine({ home, store, clock: new Clock(scale), sessions: new Sessions(), workflowFile: a.flags.workflow as string | undefined, adapterOverride: overrides });
   const r = e.reload();
   for (const d of r.diagnostics) console.error(formatDiagnostic(d));
-  if (!r.ok && !store.latestVersion()) console.error('wf: the workflow is invalid; serving with a red banner until it is fixed (wf reload)');
+  if (!r.ok && !store.latestVersion()) console.error('tc: the workflow is invalid; serving with a red banner until it is fixed (tc reload)');
   else if (!r.ok) {
     const last = store.latestVersion();
     if (last) {
@@ -225,11 +243,11 @@ async function serve(a: Args, home: string) {
 // ------------------------------------------------------------ mcp (AGT-7)
 
 async function mcp() {
-  const url = process.env.WF_URL ?? '';
-  const token = process.env.WF_TOKEN ?? '';
-  const session = process.env.WF_SESSION ?? '';
+  const url = process.env.TC_URL ?? '';
+  const token = process.env.TC_TOKEN ?? '';
+  const session = process.env.TC_SESSION ?? '';
   const call = async (path: string, method: string, body?: unknown) => {
-    const r = await fetch(`${url}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'x-wf-session': session, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await fetch(`${url}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'x-tc-session': session, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     return r.json() as Promise<unknown>;
   };
   let buf = '';
@@ -245,7 +263,7 @@ async function mcp() {
       if (!line) continue;
       const msg = JSON.parse(line) as { id?: unknown; method: string; params?: Record<string, unknown> };
       if (msg.id === undefined) continue;
-      if (msg.method === 'initialize') reply(msg.id, { protocolVersion: (msg.params?.protocolVersion as string) ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'wf', version: '0.1.0' } });
+      if (msg.method === 'initialize') reply(msg.id, { protocolVersion: (msg.params?.protocolVersion as string) ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'tc', version: '0.1.0' } });
       else if (msg.method === 'tools/list') {
         const tools = (await call('/api/agent/tools', 'GET')) as { name: string; description: string; properties: object; required?: string[] }[];
         reply(msg.id, { tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: 'object', properties: t.properties, required: t.required ?? [] } })) });
@@ -264,16 +282,16 @@ async function hookPretool() {
   let input = '';
   for await (const c of process.stdin) input += c;
   const ev = JSON.parse(input || '{}') as { tool_name?: string; tool_input?: { command?: string } };
-  const url = process.env.WF_URL;
+  const url = process.env.TC_URL;
   if (!url) return;
-  const r = await fetch(`${url}/api/agent/wf_can_edit`, {
+  const r = await fetch(`${url}/api/agent/tc_can_edit`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${process.env.WF_TOKEN}`, 'x-wf-session': process.env.WF_SESSION ?? '', 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${process.env.TC_TOKEN}`, 'x-tc-session': process.env.TC_SESSION ?? '', 'content-type': 'application/json' },
     body: JSON.stringify({ tool: ev.tool_name, command: ev.tool_input?.command }),
   }).catch(() => null);
   const res = (await r?.json().catch(() => null)) as { allow?: boolean; reason?: string } | null;
   if (res && res.allow === false) {
-    process.stderr.write(`${res.reason ?? 'wf: not allowed'}\n`);
+    process.stderr.write(`${res.reason ?? 'tc: not allowed'}\n`);
     process.exit(2);
   }
 }
@@ -300,6 +318,58 @@ export async function main(argv: string[]): Promise<number> {
         console.log(r.workflow ? `ok: ${r.workflow.name} (${Object.keys(r.workflow.stages).length} stages, ${r.workflow.workflows.length} workflows)` : 'invalid');
       }
       return r.workflow ? 0 : 1;
+    }
+    case 'start': {
+      const s = await startServer(home, serveArgs(argv));
+      print(a, { url: s.url, pid: s.pid, started: s.started }, () => `${s.started ? 'started' : 'already running'}: ${s.url}`);
+      return 0;
+    }
+    case 'stop': {
+      const stopped = await stopServer(home);
+      print(a, { stopped }, () => (stopped ? 'stopped' : 'no server was running'));
+      return 0;
+    }
+    case 'app': {
+      const s = await startServer(home, serveArgs(argv));
+      const { launchApp } = await import('./app.ts');
+      await launchApp(s.url);
+      return 0;
+    }
+    case 'wait': {
+      const what = String(a.flags.for ?? 'your_move') as WaitFor;
+      if (!['your_move', 'done', 'blocked'].includes(what)) throw new Usage('--for takes your_move, done or blocked');
+      const limit = parseDuration(String(a.flags.timeout ?? 'PT30M'));
+      const every = Number(a.flags.every ?? 1000);
+      const key = rest[0] ? itemRef(rest[0]) : null;
+      const t0 = Date.now();
+      for (;;) {
+        const rows = (await api(home, 'GET', '/api/items')) as Row[];
+        const hit = rows.filter((r) => (!key || r.key === key) && matches(r, what));
+        if (key && !rows.some((r) => r.key === key)) throw new ServerError(`no item ${key}`);
+        if (hit.length) {
+          print(a, hit, () => hit.map((r) => `${r.key} ${r.name} — ${r.section} · ${r.stage}: ${r.reason}`).join('\n'));
+          return 0;
+        }
+        if (Date.now() - t0 >= limit) throw new TimedOut(`nothing reached ${what} within ${a.flags.timeout ?? 'PT30M'}`);
+        await new Promise((r) => setTimeout(r, every));
+      }
+    }
+    case 'screen': {
+      if (!rest[0]) throw new Usage('screen <item|session> [--child step] [--lines n]');
+      const sid = await resolveSession(home, rest[0], a.flags.child as string | undefined);
+      const r = (await api(home, 'GET', `/api/sessions/${sid}/replay`)) as { data: string; live: boolean; cols: number; rows: number };
+      const text = await screenText(r.data, r.cols, r.rows, a.flags.lines ? Number(a.flags.lines) : undefined);
+      print(a, { session: sid, live: r.live, text }, () => text);
+      return 0;
+    }
+    case 'guide':
+      console.log(GUIDE);
+      return 0;
+    case 'skill': {
+      if (rest[0] !== 'install') throw new Usage('skill install [--dir ~/.claude/skills]');
+      const file = installSkill(a.flags.dir ? resolve(String(a.flags.dir)) : undefined);
+      print(a, { file }, () => `wrote ${file}; any Claude Code session on this machine can now use the tc skill`);
+      return 0;
     }
     case 'reload': {
       const r = (await api(home, 'POST', '/api/reload')) as { ok: boolean; version?: number; diagnostics: Parameters<typeof formatDiagnostic>[0][] };
@@ -353,7 +423,7 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'attach': {
-      if (!rest[0]) throw new Usage('attach <item|session|global> [--child step] [--ro]');
+      if (!rest[0]) throw new Usage('attach <item|session> [--child step] [--ro]');
       await attach(home, await resolveSession(home, rest[0], a.flags.child as string | undefined), !!a.flags.ro);
       return 0;
     }
@@ -429,7 +499,7 @@ export async function main(argv: string[]): Promise<number> {
 }
 
 const entry = process.argv[1] ? resolve(process.argv[1]) : '';
-const isMain = entry === resolve(new URL(import.meta.url).pathname) || entry.endsWith('/cli/wf.ts');
+const isMain = entry === resolve(new URL(import.meta.url).pathname) || entry.endsWith('/cli/tc.ts');
 if (isMain) {
   main(process.argv.slice(2)).then(
     (code) => {
@@ -437,8 +507,8 @@ if (isMain) {
     },
     (err: unknown) => {
       const e = err as Error;
-      process.stderr.write(`wf: ${e.message}\n`);
-      process.exit(e instanceof Usage ? 2 : e instanceof NoServer ? 3 : 1);
+      process.stderr.write(`tc: ${e.message}\n`);
+      process.exit(e instanceof Usage ? 2 : e instanceof NoServer ? 3 : e instanceof TimedOut ? 4 : 1);
     },
   );
 }

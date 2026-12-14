@@ -6,7 +6,7 @@ Prefix: WF
 ## Purpose
 
 One YAML file, `<home>/workflow.yaml`, says which stages a work item goes through, who runs each
-step, and where the item goes next. wf checks it before using it.
+step, and where the item goes next. tc checks it before using it.
 
 ## Requirements
 
@@ -15,17 +15,19 @@ step, and where the item goes next. wf checks it before using it.
 The file has a fixed set of top-level keys, and a few of them are required.
 
 - Keys: `version` (1 or 2), `name`, `description`, `templates`, `variables`, `sources`, `actors`,
-  `adapters`, `autonomy`, `limits`, `security`, `defaults`, `workflows`, `coordinator`, `global`,
-  `naming`, `stages`. Unknown keys are errors.
+  `adapters`, `autonomy`, `limits`, `security`, `defaults`, `workflows`, `coordinator`, `naming`,
+  `stages`. Unknown keys are errors; `global` (the removed global agent) is an error that points to
+  the CLI (CLI-3).
 - Required: `version`, `name`, at least one actor, one source and one stage. Version 2 also requires
-  `coordinator` and `global`.
-- Verified by: `workflow: required keys are reported`, `workflow: unknown top-level key is an error`
+  `coordinator`.
+- Verified by: `workflow: required keys are reported`, `workflow: unknown top-level key is an error`,
+  `workflow: global key points to the CLI`
 
 ### WF-2 · Version 1 files
 
 A version 1 file still loads, through a compatibility shim.
 
-- The shim adds a default coordinator/global entry using the first agent actor and fills
+- The shim adds a default coordinator entry using the first agent actor and fills
   `defaults.session.context: fresh` when absent.
 - Verified by: `workflow: version 1 file loads through the shim`
 
@@ -41,8 +43,8 @@ Durations, commands and paths follow one set of rules everywhere.
 
 A file can reuse values and blocks instead of repeating them.
 
-- `variables` are read as `${var.x}`; `${WF_HOME}`, `${WF_ITEM}`, `${WF_WORKSPACE}`, `${WF_STAGE}`,
-  `${WF_STEP}` are filled at run time. `templates.<name>` holds a mapping that any mapping in
+- `variables` are read as `${var.x}`; `${TC_HOME}`, `${TC_ITEM}`, `${TC_WORKSPACE}`, `${TC_STAGE}`,
+  `${TC_STEP}` are filled at run time. `templates.<name>` holds a mapping that any mapping in
   `stages`, `actors` or `steps` can pull in with `extends: <name>`; the local keys win.
 - Verified by: `workflow: extends merges a template under local keys`, `workflow: variables are substituted`
 
@@ -53,7 +55,7 @@ A source is where items come from.
 - Kinds: `manual`, `mock` (`path` glob of fixture files), `plugin` (`module`, `options`).
 - Keys: `autonomy_from` (`{label: regex}` or `{field}`), `require_autonomy`, `accept` (expression) +
   `accept_reason`, `defaults` (repo, base_branch, priority, labels), `branch` (default
-  `wf/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route).
+  `tc/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route).
 - Verified by: `sources: mock source loads fixtures`, `sources: accept refuses with the reason`,
   `sources: autonomy from a label`
 
@@ -62,8 +64,10 @@ A source is where items come from.
 An actor is who runs a step, and its kind follows from its keys.
 
 - `agent`: adapter, model, `permissions` (read_only | edit | auto), args, `per_level`, command,
-  mock, writes, env.
-- `script`: `run`, `timeout` (default PT30M), `idempotent`, writes, env.
+  mock, writes, env, `push`, `keep_env`.
+- `script`: `run`, `timeout` (default PT30M), `idempotent`, writes, env, `push`.
+- `push: true` lets the actor's sessions reach the git remote and GitHub (SAF-5); `keep_env` lists
+  variables that `env_deny` would otherwise remove (for example `GH_TOKEN`).
 - `human`: `human: true`, description.
 - `adapters.<id>`: command, extra_args, env, prompt_patterns.
 - Verified by: `workflow: actor kind follows its keys`
@@ -72,13 +76,14 @@ An actor is who runs a step, and its kind follows from its keys.
 
 Global settings steer autonomy levels, concurrency, safety and fallbacks.
 
-- `autonomy`: `levels` (lowest first), `default`, `raise_after_start: allow|refuse`.
+- `autonomy`: `levels` (lowest first, WF-16), `default`, `raise_after_start: allow|refuse`.
 - `limits`: `max_running_sessions` (4), `max_live_coordinators` (8).
-- `security`: `unsafe_agent_args: refuse|allow`, `env_deny` (globs), `agent_disallowed_commands`.
-  `allow_push: true` is rejected.
+- `security`: `unsafe_agent_args: refuse|allow`, `env_deny` (globs), `agent_disallowed_commands`,
+  `pretrust_workspaces`. `security.allow_push` is an error (E108) that says pushing is set per
+  actor with `push: true`.
 - `defaults`: session, retries, timeouts, visit caps, workspace, repo/base branch, shell and lint
   rules, `person_quiet` (PT60S), `output_nudges` (2).
-- Verified by: `workflow: allow_push true is rejected`, `workflow: defaults fill limits`
+- Verified by: `workflow: security allow_push points to actor push`, `workflow: defaults fill limits`
 
 ### WF-8 · Routes
 
@@ -133,15 +138,13 @@ After a stage, its outcome picks where the item goes.
 - Verified by: `engine: pass without edge goes to next stage`, `engine: back edge until max_visits then on_exhausted`,
   `engine: conditional edge first match wins`, `engine: @start picks the route again`
 
-### WF-13 · Coordinator, global, naming
+### WF-13 · Coordinator and naming
 
-The file configures the per-item coordinator, the global agent and how items are named.
+The file configures the per-item coordinator and how items are named.
 
 - `coordinator`: `actor`, `prompt`, `inform` (subset of gate_opened, blocked, step_failed, verdict,
   child_question, talk_required, done), `debounce`, `relay_timeout`, `hibernate_after`,
   `final_grace`, `own_initiative`, `max_own_actions_per_hour`, `edits: never|while_no_writer`.
-- `global`: `actor`, `prompt`, `inform`, `debounce`, `hibernate_after`, `own_initiative`,
-  `max_own_actions_per_hour`.
 - `naming`: `key.field`, `type` (labels regex, field map, default), `hint` (field,
   `refine: coordinator|none`). Names look like `<hint> - <type>(<KEY>)`.
 - Verified by: `naming: hint, type and key make the name`
@@ -158,12 +161,29 @@ Conditions are small expressions over the item and its run.
 
 ### WF-15 · Validation
 
-`wf validate` reports problems with their place in the file, and every valid load is a new version.
+`tc validate` reports problems with their place in the file, and every valid load is a new version.
 
 - Errors carry `file:line:col`. Warnings are lint rules that `defaults.lint.<rule>: off` silences.
   Reserved future keys are rejected with E900.
 - Verified by: `workflow: errors carry line and column`, `workflow: lint warning can be switched off`,
   `workflow: reserved key is E900`
+
+### WF-16 · Autonomy levels say what they allow
+
+Each autonomy level is defined in the file with a description and the approvals it may pass on its
+own, so one place says what an item at that level is trusted with.
+
+- `autonomy.levels` is a mapping, lowest first: `<level>: {description, passes}`. `passes` lists
+  approval ids or stage ids, or is `'*'` for every approval. A list of names (`[a1, a2]`) is still
+  read, as levels that pass nothing.
+- When an item reaches an approval its level passes, tc decides it with `approve` (or the first
+  choice when there is no `approve`) with the comment `autonomy <level>` and an `autonomy_passed`
+  event, and the item moves on without waiting. The UI shows each level's description. Everything before the approval in the gate (checks, verdicts) still runs, a
+  standing order is applied first, and an escalated item always waits for the person.
+- Unknown ids in `passes` are errors (E104). Routes and `when` can still compare `autonomy`.
+- Verified by: `workflow: autonomy levels carry descriptions and passes`,
+  `engine: an approval the level passes is decided without waiting`,
+  `engine: an escalated item waits even when its level passes the approval`
 
 ## Out of scope
 

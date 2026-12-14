@@ -31,7 +31,7 @@ export async function loadSource(e: Engine, sourceId: string, opts: { repo?: str
   const src = e.global().sources[sourceId];
   if (!src) throw new Error(`unknown source '${sourceId}'`);
   let fixtures: Fixture[] = [];
-  if (src.kind === 'manual') throw new Error(`${sourceId} is a manual source; create items with wf create`);
+  if (src.kind === 'manual') throw new Error(`${sourceId} is a manual source; create items with tc create`);
   if (src.kind === 'mock') {
     const files = globSync(src.path as string, { cwd: e.home }).sort();
     for (const f of files) {

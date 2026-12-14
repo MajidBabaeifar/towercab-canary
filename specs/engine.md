@@ -58,10 +58,10 @@ Every stage entry is logged, and the item shows a progress bar by phase.
 
 ### ENG-7 · Workspaces
 
-Each item works in its own git worktree, and wf never touches remotes.
+Each item works in its own git worktree, and tc never touches remotes.
 
-- `worktree` (default): `git worktree add -b wf/{id}-{slug} <run>/ws/<item> <base>` from the local
-  repo. `none`: a plain folder. wf never clones, fetches, commits or pushes.
+- `worktree` (default): `git worktree add -b tc/{id}-{slug} <run>/ws/<item> <base>` from the local
+  repo. `none`: a plain folder. tc never clones, fetches, commits or pushes.
 - Verified by: `workspace: worktree on the item branch`
 
 ### ENG-8 · Diffs
@@ -98,14 +98,14 @@ Timers survive a restart and can be sped up for tests.
 An item keeps the flow it started with; global settings follow the latest valid file.
 
 - Global keys (sources, adapters, limits, coordinator, ...) come from the latest valid version.
-  Changes take effect with `wf reload`.
+  Changes take effect with `tc reload`.
 - Verified by: `engine: item keeps its pinned flow after reload`
 
 ### ENG-13 · State and restart
 
 State lives in SQLite, and a restart picks up where it left off without repeating unsafe work.
 
-- Database `run/wf.db`. After a restart, agents resume their sessions, idempotent scripts rerun,
+- Database `run/tc.db`. After a restart, agents resume their sessions, idempotent scripts rerun,
   steps with `on_restart: block` or non-idempotent scripts block the item. Step runs and decisions
   belong to one stage entry, so a back-edge that resets visits never reuses an old result.
 - Verified by: `engine: restart reruns idempotent scripts and blocks unsafe ones`
