@@ -36,6 +36,8 @@ export interface LaunchInput {
   prompt: string;
   /** agent session id to resume, if any */
   resume?: string | null;
+  /** a new try in an earlier conversation (`context: continue | resume`): send the prompt too */
+  continuing?: boolean;
   home: string;
   env: Record<string, string>;
   disallowed: string[];
@@ -113,7 +115,7 @@ export function buildLaunch(i: LaunchInput): Launch {
         ...(i.resume ? ['--resume', i.resume] : ['--session-id', agentSession]),
         ...actor.args,
       ];
-      if (!i.resume && i.prompt) argv.push(i.prompt);
+      if (i.prompt && (!i.resume || i.continuing)) argv.push(i.prompt);
       return { argv, env, agentSession };
     }
     default: {

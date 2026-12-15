@@ -56,4 +56,8 @@ test('adapters: claude argv carries permission mode and mcp config', () => {
   assert.ok(['Edit', 'Write', 'NotebookEdit'].every((t) => rs.permissions.deny.includes(t)));
   assert.ok(!settings.permissions.deny.includes('Edit'), 'an edit actor may edit');
   assert.ok(!r.argv.includes('do it'));
+  // a new try in an earlier conversation (context: continue) sends its prompt
+  const c = buildLaunch({ ...base, actor: actor(), adapter: 'claude', resume: 'abc', continuing: true });
+  assert.equal(c.argv[c.argv.indexOf('--resume') + 1], 'abc');
+  assert.equal(c.argv.at(-1), 'do it');
 });

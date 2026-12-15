@@ -108,7 +108,9 @@ A stage runs its steps, then its gate, then follows an edge.
 Each step names exactly one way of being run.
 
 - `actor: <agent>` needs `prompt` and a `session` with `context` (fresh | continue | resume
-  `<step>`), optional `talk: required`, `complete: person`, `available.until`.
+  `<step>`), optional `talk: required`, `complete: person`, `available.until`. `continue` and
+  `resume` open the earlier conversation and send the new try's prompt in it; only a try
+  interrupted by a restart is resumed without a prompt.
 - `actor: <script>` with `args`; `actor: <human>`: one enum output lists the outcomes;
   `actors: [a, b]` runs in parallel, aggregate `all_pass`; `wait:` polls with `until`, `every`
   (min PT10S), `outcomes`, `person_outcomes`, `timeout: {after, outcome}`, `retry`,
