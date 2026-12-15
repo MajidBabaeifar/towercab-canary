@@ -1,4 +1,4 @@
-// Local HTTP + WebSocket API (SAF-1, UI-*, CLI-*). Binds 127.0.0.1, per-launch token, Host/Origin check.
+// Local HTTP + WebSocket API (SAF-1, UI-*, CLI-*). Binds 127.0.0.1, a token kept across restarts, Host/Origin check.
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -10,6 +10,16 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { formatDiagnostic } from '../config/load.ts';
 import type { Engine } from '../engine/engine.ts';
 import { stageTitle } from '../engine/explain.ts';
+
+/** SAF-1: the token of the last start, so open windows keep working after a restart. */
+function keptToken(runDir: string): string | null {
+  try {
+    const t = readFileSync(join(runDir, 'server.token'), 'utf8').trim();
+    return /^[A-Za-z0-9_-]{24,}$/.test(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
 import { Hub, parseItemId, TOOL_DOCS, TOOLS_BY_ROLE } from '../engine/hub.ts';
 import { OpError, runOp, SECTION_TITLES, sectionOf, type OpAction, type Section } from '../engine/ops.ts';
 import { loadSource, parseLine } from '../engine/sources.ts';
@@ -36,7 +46,7 @@ export class WfServer {
   constructor(e: Engine, hub: Hub, o: ServeOpts = {}) {
     this.e = e;
     this.hub = hub;
-    this.token = o.token ?? randomBytes(18).toString('base64url');
+    this.token = o.token ?? keptToken(e.runDir) ?? randomBytes(18).toString('base64url');
     this.http = createServer((req, res) => void this.handle(req, res));
     this.wss = new WebSocketServer({ noServer: true });
     this.http.on('upgrade', (req, sock, head) => {

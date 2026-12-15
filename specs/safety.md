@@ -14,9 +14,12 @@ secrets; the flow file opens each of these per actor or for all of them (SAF-5, 
 
 The server listens on 127.0.0.1 and only answers requests with its token from a local origin.
 
-- Per-launch token in `run/server.token` (0600); `Host` must be `127.0.0.1:<port>` or
-  `localhost:<port>`; a present `Origin` must match. HTTP and WebSocket alike.
-- Verified by: `server: wrong token is 401`, `server: foreign host or origin is 403`
+- Token in `run/server.token` (0600), made on the first start and kept across restarts, so an
+  open window or page keeps working after the server restarts; delete the file for a new one.
+  `Host` must be `127.0.0.1:<port>` or `localhost:<port>`; a present `Origin` must match. HTTP and
+  WebSocket alike.
+- Verified by: `server: wrong token is 401`, `server: foreign host or origin is 403`,
+  `server: a restart keeps the token`
 
 ### SAF-2 · No pushing by default
 

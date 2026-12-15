@@ -36,6 +36,26 @@ test('server: wrong token is 401', async () => {
   }
 });
 
+test('server: a restart keeps the token', async () => {
+  const home = tmpHome(YAML);
+  const first = await boot(home);
+  const token = first.srv.token;
+  await first.close();
+  const second = await boot(home);
+  try {
+    assert.equal(second.srv.token, token);
+  } finally {
+    await second.close();
+  }
+  writeFileSync(join(home, 'run', 'server.token'), 'short');
+  const third = await boot(home);
+  try {
+    assert.notEqual(third.srv.token, 'short');
+  } finally {
+    await third.close();
+  }
+});
+
 test('server: foreign host or origin is 403', async () => {
   const b = await boot(tmpHome(YAML));
   try {
