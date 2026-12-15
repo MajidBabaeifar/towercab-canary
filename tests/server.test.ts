@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { smallest } from '../src/server/server.ts';
 import { boot, tmpHome, until, wf } from './helpers.ts';
 
 const YAML = wf(`actors:
@@ -54,6 +55,12 @@ test('server: a restart keeps the token', async () => {
   } finally {
     await third.close();
   }
+});
+
+test('server: a terminal open twice fits the smaller viewer', () => {
+  assert.deepEqual(smallest([{ cols: 180, rows: 50 }, { cols: 80, rows: 60 }]), { cols: 80, rows: 50 });
+  assert.deepEqual(smallest([undefined, { cols: 120, rows: 40 }]), { cols: 120, rows: 40 });
+  assert.equal(smallest([undefined]), null);
 });
 
 test('server: foreign host or origin is 403', async () => {

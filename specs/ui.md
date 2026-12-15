@@ -61,7 +61,10 @@ Each agent of the item has a tab showing its real terminal, which you can type i
 - The terminal fills the pane. A thin line above it names the session, adapter and permission mode.
 - tcb never prints its own text into the terminal: an asleep, crashed or ended session shows an
   overlay bar (with Wake or Restart). Typing wakes a hibernated agent.
-- Verified by: `manual: type in a coordinator terminal`, `manual: wake an asleep coordinator`
+- A terminal open in several places at once (the app and `tcb attach`, say) takes the smallest
+  columns and rows among them, so it reads well in each; when one closes, it grows back.
+- Verified by: `manual: type in a coordinator terminal`, `manual: wake an asleep coordinator`,
+  `server: a terminal open twice fits the smaller viewer`
 
 ### UI-6 · Shortcuts
 

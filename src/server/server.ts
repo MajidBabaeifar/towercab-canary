@@ -299,12 +299,15 @@ export class WfServer {
     this.clients.add(ws);
     const st = ws as WsState;
     const detach = () => {
-      if (st.attached) {
-        const n = (this.hub.viewers.get(st.attached) ?? 1) - 1;
-        if (n <= 0) this.hub.viewers.delete(st.attached);
-        else this.hub.viewers.set(st.attached, n);
+      const was = st.attached;
+      if (was) {
+        const n = (this.hub.viewers.get(was) ?? 1) - 1;
+        if (n <= 0) this.hub.viewers.delete(was);
+        else this.hub.viewers.set(was, n);
       }
       st.attached = undefined;
+      st.size = undefined;
+      if (was) this.fit(was);
     };
     ws.on('close', () => {
       detach();
@@ -328,13 +331,31 @@ export class WfServer {
         if (!this.e.sessions.get(m.session) && row.role === 'coordinator') void this.hub.wake(m.session);
       } else if (m.t === 'detach') detach();
       else if (m.t === 'input' && st.attached && !st.ro && typeof m.data === 'string') this.hub.personInput(st.attached, m.data);
-      else if (m.t === 'resize' && st.attached && m.cols && m.rows) this.e.sessions.get(st.attached)?.resize(m.cols, m.rows);
+      else if (m.t === 'resize' && st.attached && m.cols && m.rows) {
+        st.size = { cols: m.cols, rows: m.rows };
+        this.fit(st.attached);
+      }
     });
     send(ws, { t: 'changed' });
   }
+
+  /** UI-5: a terminal open in several places takes the smallest size, so it reads well in each. */
+  private fit(session: string) {
+    const live = this.e.sessions.get(session);
+    const size = smallest([...this.clients].filter((c) => (c as WsState).attached === session).map((c) => (c as WsState).size));
+    if (live && size && (size.cols !== live.cols || size.rows !== live.rows)) live.resize(size.cols, size.rows);
+  }
 }
 
-type WsState = WebSocket & { attached?: string; ro?: boolean };
+type Size = { cols: number; rows: number };
+type WsState = WebSocket & { attached?: string; ro?: boolean; size?: Size };
+
+/** The smallest columns and rows among the viewers that told their size; null when none did. */
+export function smallest(sizes: (Size | undefined)[]): Size | null {
+  const known = sizes.filter((s): s is Size => !!s);
+  if (!known.length) return null;
+  return { cols: Math.min(...known.map((s) => s.cols)), rows: Math.min(...known.map((s) => s.rows)) };
+}
 
 function send(ws: WebSocket, m: unknown) {
   if (ws.readyState === 1) ws.send(JSON.stringify(m));
