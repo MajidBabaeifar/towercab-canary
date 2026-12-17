@@ -171,3 +171,17 @@ test('security: a secrets actor sees secret variables', async () => {
     await b.close();
   }
 });
+
+test('security: only a saved conversation is resumed', async () => {
+  const { mkdirSync, mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { canResume, claudeTranscript } = await import('../src/claude-trust.ts');
+  const env = { CLAUDE_CONFIG_DIR: mkdtempSync(join(tmpdir(), 'tcb-claude-cfg-')) };
+  const file = claudeTranscript('/h/run/ws/WI-4', 'abc', env);
+  assert.equal(file, join(env.CLAUDE_CONFIG_DIR, 'projects', '-h-run-ws-WI-4', 'abc.jsonl'));
+  assert.equal(canResume('/h/run/ws/WI-4', 'abc', env), false);
+  mkdirSync(join(env.CLAUDE_CONFIG_DIR, 'projects', '-h-run-ws-WI-4'), { recursive: true });
+  writeFileSync(file, '{}\n');
+  assert.equal(canResume('/h/run/ws/WI-4', 'abc', env), true);
+});

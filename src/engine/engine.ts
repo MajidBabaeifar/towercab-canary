@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join, resolve } from 'node:path';
 import AjvMod from 'ajv/dist/2020.js';
 import { buildLaunch, effectiveActor, promptPatterns } from '../adapters.ts';
-import { ownedByWf, trustFolder } from '../claude-trust.ts';
+import { canResume, ownedByWf, trustFolder } from '../claude-trust.ts';
 import { INTERVIEW_STAGE, loadWorkflowFile } from '../config/load.ts';
 import type { ActorDef, AgentActor, Diagnostic, Edge, EdgeTarget, GateCond, ScriptActor, StageDef, StepDef, Workflow } from '../config/types.ts';
 import { evalExpr } from '../expr.ts';
@@ -1022,6 +1022,11 @@ export class Engine extends EventEmitter {
       const sc = step.session?.context ?? 'fresh';
       if (!resumeId && sc === 'continue') resumeId = this.store.stepRuns(item.id).filter((r) => r.step === step.id && r.id !== run.id && r.agent_session).at(-1)?.agent_session ?? null;
       if (!resumeId && typeof sc === 'object') resumeId = this.store.stepRuns(item.id).filter((r) => r.step === sc.resume && r.agent_session).at(-1)?.agent_session ?? null;
+      // a conversation Claude never saved (stopped before its first message) can't be resumed: start fresh
+      if (resumeId && adapter === 'claude' && !canResume(item.workspace ?? this.home, resumeId)) {
+        this.event(item.id, 'resume_skipped', { step: step.id, reason: 'the earlier conversation was never saved; starting fresh' });
+        resumeId = null;
+      }
       const launch = buildLaunch({
         actor,
         adapter,
