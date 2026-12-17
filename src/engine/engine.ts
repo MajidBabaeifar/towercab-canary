@@ -838,6 +838,9 @@ export class Engine extends EventEmitter {
     live.exited.then((code) => {
       const cur = this.store.session(row.id);
       if (cur && cur.state !== 'hibernated') this.store.patchSession(row.id, { state: 'ended', ended_at: this.now(), exit_code: code });
+      // AGT-5: a question nobody can answer any more (its agent ended) no longer waits for anyone
+      if (cur?.state !== 'hibernated' && row.item_id && !this.stopping)
+        for (const d of this.store.openDecisions(row.item_id)) if (d.kind === 'question' && d.data.from === row.id) this.store.closeDecision(d.id, null, 'the agent that asked has ended', this.now());
       this.changed(row.item_id ?? undefined);
     });
     this.changed(row.item_id ?? undefined);

@@ -71,7 +71,11 @@ Idle, unviewed agents go to sleep and wake when needed.
 A step agent's question goes to the coordinator first, and to the person only if it can't answer.
 
 - It reaches Your move if the coordinator is down or does not answer within `relay_timeout`.
-- Verified by: `coordinator: child question relays to the person after timeout`
+- A question closes when it is answered in the asking agent's terminal or by the coordinator, and also
+  when the asking agent ends (its step finished, failed or was rerun), so an old question never stays
+  in Your move. A restart of tcb does not close it: the agent resumes and still waits.
+- Verified by: `coordinator: child question relays to the person after timeout`,
+  `coordinator: a question closes when its agent ends`
 
 ### AGT-6 · Helpers and the writer lock
 
