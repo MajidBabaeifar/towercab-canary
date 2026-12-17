@@ -37,3 +37,14 @@ export function trustFolder(dir: string, file = claudeConfigFile()): boolean {
   renameSync(tmp, file);
   return true;
 }
+
+/** Claude Code keeps each conversation as <config>/projects/<cwd with every non-alphanumeric as '-'>/<id>.jsonl. */
+export function claudeTranscript(cwd: string, id: string, env: NodeJS.ProcessEnv = process.env): string {
+  const dir = env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude');
+  return join(dir, 'projects', resolve(cwd).replace(/[^A-Za-z0-9]/g, '-'), `${id}.jsonl`);
+}
+
+/** A conversation can be resumed only if Claude Code saved it (a session stopped at a prompt before its first message saved nothing). */
+export function canResume(cwd: string, id: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return existsSync(claudeTranscript(cwd, id, env));
+}
