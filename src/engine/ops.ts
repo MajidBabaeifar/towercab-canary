@@ -21,6 +21,7 @@ export const OP_ACTIONS = [
   'escalate',
   'standing_order',
   'standing_order_clear',
+  'upgrade',
 ] as const;
 export type OpAction = (typeof OP_ACTIONS)[number];
 
@@ -138,6 +139,19 @@ export async function runOp(e: Engine, id: number, req: OpRequest): Promise<Item
       await e.restartItem(id, () => {
         e.store.patchItem(id, { status: 'active', blocked_reason: null }, now());
         e.follow(e.mustItem(id), { to, carry }, `goto ${to}: ${req.reason}`);
+        log();
+      });
+      break;
+    }
+    case 'upgrade': {
+      // move the item to the latest flow version, so a flow fix reaches items already under way
+      const latest = e.latest?.id;
+      if (!latest || latest === item.version_id) throw new OpError(409, 'the item is already on the latest flow version');
+      const nwf = e.flow(latest);
+      if (!nwf.workflows.some((w) => w.id === item.route) || !nwf.stages[item.stage])
+        throw new OpError(409, `the latest flow has no ${item.route}/${item.stage}: use reroute or goto`);
+      await e.restartItem(id, () => {
+        e.store.patchItem(id, { version_id: latest, status: 'active', blocked_reason: null }, now());
         log();
       });
       break;

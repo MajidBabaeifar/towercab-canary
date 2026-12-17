@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { OpError, runOp, sectionOf } from '../src/engine/ops.ts';
 import { boot, stagesOf, tmpHome, until, wf } from './helpers.ts';
@@ -128,6 +130,25 @@ test('ops: a remembered answer decides later items', async () => {
     }
     await runOp(b.e, first.id, { action: 'standing_order_clear', args: ['b'], opts: { for: 'all' }, reason: 'forget it' });
     assert.deepEqual(b.store.rememberedAnswers(), {});
+  } finally {
+    await b.close();
+  }
+});
+
+test('ops: upgrade moves an item to the latest flow', async () => {
+  const home = tmpHome(BASE);
+  const b = await boot(home);
+  try {
+    const it = b.e.create({ title: 'old flow' });
+    await until(() => b.store.activeStepRuns(it.id).length);
+    const before = b.e.mustItem(it.id).version_id;
+    await assert.rejects(runOp(b.e, it.id, { action: 'upgrade', args: [], reason: 'r' }), (e: OpError) => e.status === 409);
+    writeFileSync(join(home, 'workflow.yaml'), BASE.replace('hold: { run: "sleep 30" }', 'hold: { run: "sleep 31" }'));
+    assert.equal(b.e.reload().ok, true);
+    await runOp(b.e, it.id, { action: 'upgrade', args: [], reason: 'flow fixed' });
+    assert.notEqual(b.e.mustItem(it.id).version_id, before);
+    assert.equal(b.e.mustItem(it.id).stage, 'a');
+    await until(() => b.store.activeStepRuns(it.id).length);
   } finally {
     await b.close();
   }
