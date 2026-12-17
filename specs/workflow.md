@@ -79,7 +79,7 @@ Global settings steer autonomy levels, concurrency, safety and fallbacks.
 
 - `autonomy`: `levels` (lowest first, WF-16), `default`, `raise_after_start: allow|refuse`.
 - `limits`: `max_running_sessions` (4), `max_live_coordinators` (8).
-- `security`: `unsafe_agent_args: refuse|allow`, `env_deny` (globs), `agent_disallowed_commands`,
+- `security`: `unsafe_agent_args: refuse|allow`, `env_deny` (globs), `agent_disallowed_commands`, `agent_allowed_commands` (ENG-20),
   `pretrust_workspaces`, `agent_access` (SAF-6). `security.allow_push` is an error (E108) that says pushing is set per
   actor with `push: true`.
 - `defaults`: session, retries, timeouts, visit caps, workspace, repo/base branch, shell and lint

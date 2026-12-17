@@ -170,6 +170,21 @@ later items instead of asking again.
   this when the person says to remember an answer.
 - Verified by: `ops: a remembered answer decides later items`
 
+### ENG-20 · Harmless commands need no OK
+
+An agent never stops to ask before a command that only reads, and the flow can add the commands its
+agents run all the time, such as the tests.
+
+- Claude actors get `SAFE_COMMANDS` (`src/adapters.ts`) in their allow list: read-only git (`status`,
+  `log`, `diff`, `show`, `branch`, `rev-parse`, `ls-files`, `blame`, `grep`, …), file reading (`ls`,
+  `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `sed -n`, …) and read-only `gh` (`pr view`, `pr diff`,
+  `pr checks`, `run view`, …).
+- `security.agent_allowed_commands` adds more (for example `npm test`, `go test`). Each entry
+  `c` allows `Bash(c)` and `Bash(c:*)`.
+- The deny list (`agent_disallowed_commands`, no push or network for actors without them, SAF-2,
+  SAF-3) still wins over both.
+- Verified by: `adapters: claude argv carries permission mode and mcp config`
+
 ## Out of scope
 
 - Several people; items move between workflow versions.

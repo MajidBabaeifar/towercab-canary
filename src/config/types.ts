@@ -203,6 +203,7 @@ export interface Workflow {
     unsafe_agent_args: 'refuse' | 'allow';
     env_deny: string[];
     agent_disallowed_commands: string[];
+    agent_allowed_commands: string[];
     pretrust_workspaces: boolean;
     /** SAF-6: what every actor may reach unless it says otherwise */
     agent_access: Access;
