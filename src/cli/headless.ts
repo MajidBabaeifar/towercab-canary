@@ -113,8 +113,9 @@ the tcb home, and \`--json\` for machine-readable output.
 ## Seeing what is going on
 
 - \`tcb start\` starts the server in the background if none runs (\`tcb stop\` stops it).
-- \`tcb items\` lists every item with its section (your_move, agent_working, waiting, done), stage and
-  reason. \`tcb items --section your_move\` shows only what waits for the person.
+- \`tcb items\` lists every item with its autonomy level (a1..a4), section (your_move, agent_working,
+  waiting, done), how long it has been in that section, and a reason. \`tcb items --section your_move\`
+  shows only what waits for the person.
 - \`tcb show WI-3\` shows one item: route, stage, steps, open decisions and sessions.
 - \`tcb screen WI-3\` prints what the coordinator's terminal shows now; \`--child <step>\` picks a step
   agent, \`--lines 40\` keeps the last lines.

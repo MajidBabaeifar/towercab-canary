@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, item_id INTEGER, ts I
 CREATE TABLE IF NOT EXISTS standing_orders (stage TEXT PRIMARY KEY, choice TEXT, cond TEXT, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS owner_prompts (id INTEGER PRIMARY KEY, session_id TEXT, ts INTEGER, text TEXT);
 CREATE TABLE IF NOT EXISTS agent_actions (id INTEGER PRIMARY KEY, session_id TEXT, item_id INTEGER, ts INTEGER, action TEXT);
+CREATE TABLE IF NOT EXISTS item_sections (item_id INTEGER PRIMARY KEY, section TEXT, since INTEGER);
 `;
 
 const JSON_COLS: Record<string, string[]> = {
@@ -238,6 +239,14 @@ export class Store {
   patchItem(id: number, patch: Partial<Item>, now: number) {
     this.update('items', 'id', id, { ...patch, updated_at: now });
     this.run('UPDATE items SET rev = rev + 1 WHERE id = ?', id);
+  }
+
+  /** The section an item was last seen in and since when (CLI-9). */
+  itemSection(item: number): { section: string; since: number } | undefined {
+    return this.db.prepare('SELECT section, since FROM item_sections WHERE item_id = ?').get(item) as never;
+  }
+  setItemSection(item: number, section: string, since: number) {
+    this.run('INSERT INTO item_sections (item_id, section, since) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET section = excluded.section, since = excluded.since', item, section, since);
   }
 
   // visits and trail

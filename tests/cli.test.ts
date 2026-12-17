@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseLine } from '../src/engine/sources.ts';
+import { formatAge } from '../src/util/duration.ts';
 import { tmpHome, until, wf } from './helpers.ts';
 
 const WF = ['--disable-warning=ExperimentalWarning', 'src/cli/tcb.ts'];
@@ -16,6 +17,16 @@ test('cli: create line parses level, key and title', () => {
   assert.deepEqual(parseLine('PBE-65 orders paging', levels), { key: 'PBE-65', title: 'orders paging' });
   assert.deepEqual(parseLine('a4 just a title', levels), { autonomy: 'a4', title: 'just a title' });
   assert.throws(() => parseLine('a3 PBE-1', levels), /a title is needed/);
+});
+
+test('cli: items shows how long an item has been in its section', () => {
+  const m = 60_000;
+  assert.equal(formatAge(30_000), '<1 min');
+  assert.equal(formatAge(12 * m), '12 min');
+  assert.equal(formatAge(59 * m), '59 min');
+  assert.equal(formatAge(3 * 60 * m + 59 * m), '3 h');
+  assert.equal(formatAge(2 * 24 * 60 * m + 5 * 60 * m), '2 d');
+  assert.equal(formatAge(-5), '<1 min');
 });
 
 test('cli: usage error exits 2', () => {
@@ -53,8 +64,12 @@ stages:
     assert.equal(c.status, 0, c.stderr);
     assert.match(c.stdout, /^WI-1 orders paging \(PBE-65\) → main\/build/);
     await until(() => /waits for your approval/.test(run(home, 'items').stdout), 10_000, 'approval');
+    assert.match(run(home, 'items').stdout, /^WI-1 .* a2 +your_move +<1 min +orders paging/m);
     const items = run(home, '--json', 'items', '--section', 'your_move');
-    assert.equal(JSON.parse(items.stdout)[0].key, 'WI-1');
+    const row = JSON.parse(items.stdout)[0];
+    assert.equal(row.key, 'WI-1');
+    assert.equal(row.autonomy, 'a2');
+    assert.ok(Date.now() - row.section_since < 60_000);
     assert.equal(run(home, 'approve', 'WI-1').status, 0);
     await until(() => /done/.test(run(home, 'items').stdout), 10_000, 'done');
     const show = run(home, 'show', '1');

@@ -75,3 +75,19 @@ about anything that is missing; it never installs, signs in or changes anything.
   `{ ok, checks: [{ name, state, detail, fix? }] }`. Exit 0 when no check fails, otherwise 1.
 - Verified by: `cli: doctor says ready when every check passes`,
   `cli: doctor says what to do and exits 1 when a check fails`
+
+### CLI-9 · Age and level in the list
+
+Each row of `tcb items` shows the item's autonomy level and how long it has been in its current
+section, so stale items and items that may merge on their own stand out, still on one line per item.
+
+- Row: `WI-3   ▓░░·   a2  your_move     3 h     <name>  — <reason>`. The age is rounded down:
+  `<1 min`, `12 min`, `3 h`, `2 d`. With `--json` (and in `GET /api/items` and the item detail) each
+  item has `autonomy` and `section_since` (epoch ms).
+- The server keeps the section each item was last in and since when (`item_sections` table). The hub
+  checks open items about once a second, and every read checks too, so a change of section (ENG-14)
+  restarts the clock even when nobody is looking. An item first seen without a record (from before
+  this row) counts from its current stage entry, or from its last update when it is done.
+- Verified by: `cli: items shows how long an item has been in its section`,
+  `sections: an item remembers since when it is in its section`,
+  `cli: serve, create, items and approve end to end`

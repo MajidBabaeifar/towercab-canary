@@ -116,6 +116,29 @@ stages:
   }
 });
 
+test('sections: an item remembers since when it is in its section', async () => {
+  const b = await boot(tmpHome(BASE));
+  try {
+    const it = b.e.create({ title: 'aged', autonomy: 'a3' });
+    await until(() => b.store.activeStepRuns(it.id).length);
+    const t0 = Date.now();
+    assert.equal(b.hub.section(b.e.mustItem(it.id)).section, 'agent_working');
+    // three hours in the same section: the time is kept, not reset on each look
+    b.store.setItemSection(it.id, 'agent_working', t0 - 3 * 3600_000);
+    const row = b.srv.row(b.e.mustItem(it.id));
+    assert.equal(row.autonomy, 'a3');
+    assert.equal(row.section_since, t0 - 3 * 3600_000);
+    // a new section starts the clock again
+    b.e.block(it.id, 'stuck');
+    const sec = b.hub.section(b.e.mustItem(it.id));
+    assert.equal(sec.section, 'your_move');
+    assert.ok(sec.since >= t0, 'since restarts on a section change');
+    assert.equal(b.hub.describe(b.e.mustItem(it.id)).section_since, sec.since);
+  } finally {
+    await b.close();
+  }
+});
+
 test('ops: a remembered answer decides later items', async () => {
   const b = await boot(tmpHome(BASE));
   try {
