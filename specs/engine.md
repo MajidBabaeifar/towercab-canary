@@ -140,14 +140,18 @@ A person or agent can steer an item with a small set of actions, each with a rea
 - `resume`, `goto <stage> [--carry n=ref]`, `rerun <step>`, `start <step>`, `force <outcome>`,
   `set_autonomy <level>`, `reroute <workflow> [--to stage]`, `cancel`, `stop <session>`, `note`,
   `ask`, `ask_clear`, `name`, `escalate`, `standing_order <stage> <choice> [--if
-  verdict_pass|always] [--for all]`, `standing_order_clear [<stage>] [--for all]`, `upgrade`.
+  verdict_pass|always] [--for all]`, `standing_order_clear [<stage>] [--for all]`, `upgrade`, `reopen [<stage>]`.
+- `reopen [<stage>]` puts a finished item back to work at that stage (default: the stage it
+  finished in), for example one closed as done by mistake. Its workspace is made again from its
+  branch, which tcb keeps.
 - `upgrade` moves the item to the latest valid flow version, so a fix to the flow (an actor's
   permissions, a prompt) reaches an item already under way. Its route and stage must still exist;
   the current step starts again under the new version.
 - Each needs a reason and an expected item revision; a stale revision is rejected (HTTP 409).
-  Final items accept only `note` and `name`.
+  Final items accept only `note`, `name` and `reopen`.
 - Verified by: `ops: stale revision is 409`, `ops: final item accepts only note and name`,
-  `ops: goto and force`, `ops: standing order decides the next approval`, `ops: upgrade moves an item to the latest flow`
+  `ops: goto and force`, `ops: standing order decides the next approval`, `ops: upgrade moves an item to the latest flow`,
+  `ops: reopen puts a finished item back to work`
 
 ### ENG-16 · The interview
 

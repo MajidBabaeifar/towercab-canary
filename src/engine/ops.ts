@@ -22,6 +22,7 @@ export const OP_ACTIONS = [
   'standing_order',
   'standing_order_clear',
   'upgrade',
+  'reopen',
 ] as const;
 export type OpAction = (typeof OP_ACTIONS)[number];
 
@@ -48,7 +49,7 @@ export async function runOp(e: Engine, id: number, req: OpRequest): Promise<Item
   if (!OP_ACTIONS.includes(req.action)) throw new OpError(400, `unknown action '${req.action}' (actions: ${OP_ACTIONS.join(', ')})`);
   if (!req.reason?.trim()) throw new OpError(400, 'every action needs a reason');
   if (req.rev !== undefined && req.rev !== item.rev) throw new OpError(409, `WI-${id} changed (revision ${item.rev}, you had ${req.rev}); look again`);
-  if (FINAL.includes(item.status) && !['note', 'name'].includes(req.action)) throw new OpError(409, `WI-${id} is ${item.status}; only note and name are accepted`);
+  if (FINAL.includes(item.status) && !['note', 'name', 'reopen'].includes(req.action)) throw new OpError(409, `WI-${id} is ${item.status}; only note, name and reopen are accepted`);
   const args = req.args ?? [];
   const opts = req.opts ?? {};
   const now = () => e.now();
@@ -141,6 +142,18 @@ export async function runOp(e: Engine, id: number, req: OpRequest): Promise<Item
         e.follow(e.mustItem(id), { to, carry }, `goto ${to}: ${req.reason}`);
         log();
       });
+      break;
+    }
+    case 'reopen': {
+      // a finished item goes back to work, for example when it was closed as done by mistake
+      if (!FINAL.includes(item.status)) throw new OpError(409, `WI-${id} is ${item.status}, not finished`);
+      const to = args[0] ?? item.stage;
+      if (!wf.stages[to]) throw new OpError(400, `unknown stage '${to}'`);
+      e.store.patchItem(id, { status: 'active', blocked_reason: null }, now());
+      e.enterStage(e.mustItem(id), to, `reopen: ${req.reason}`);
+      log();
+      e.startDriver(id);
+      e.changed(id);
       break;
     }
     case 'upgrade': {
