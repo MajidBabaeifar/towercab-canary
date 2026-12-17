@@ -1,4 +1,4 @@
-// The tcb command (CLI-1..CLI-4, CLI-8, CLI-11). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
+// The tcb command (CLI-1..CLI-4, CLI-7, CLI-8, CLI-11). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -12,6 +12,7 @@ import { WfServer } from '../server/server.ts';
 import { Sessions } from '../sessions.ts';
 import { Store } from '../store.ts';
 import { Clock } from '../util/clock.ts';
+import { codeCommit, staleNotice } from '../util/commit.ts';
 import { formatAge, parseDuration } from '../util/duration.ts';
 import { doctor, formatChecks } from './doctor.ts';
 import { GUIDE, installSkill, matches, restartServer, type Row, screenText, startServer, stopServer, type WaitFor } from './headless.ts';
@@ -119,6 +120,13 @@ async function api(home: string, method: string, path: string, body?: unknown): 
   const data = (await r.json().catch(() => ({}))) as { error?: string };
   if (!r.ok) throw new ServerError(data.error ?? `HTTP ${r.status}`);
   return data;
+}
+
+/** CLI-7: warn when the running server started from other code than this checkout. */
+async function warnIfStale(home: string, status?: { commit?: string | null }) {
+  const s = status ?? ((await api(home, 'GET', '/api/status').catch(() => null)) as { commit?: string | null } | null);
+  const notice = staleNotice(s?.commit, codeCommit());
+  if (notice) console.error(`tcb: ${notice}`);
 }
 
 function itemRef(s: string | undefined): string {
@@ -320,6 +328,7 @@ export async function main(argv: string[]): Promise<number> {
         for (const d of r.diagnostics) console.log(formatDiagnostic(d));
         console.log(r.workflow ? `ok: ${r.workflow.name} (${Object.keys(r.workflow.stages).length} stages, ${r.workflow.workflows.length} workflows)` : 'invalid');
       }
+      await warnIfStale(home);
       return r.workflow ? 0 : 1;
     }
     case 'doctor': {
@@ -389,11 +398,13 @@ export async function main(argv: string[]): Promise<number> {
     case 'reload': {
       const r = (await api(home, 'POST', '/api/reload')) as { ok: boolean; version?: number; diagnostics: Parameters<typeof formatDiagnostic>[0][] };
       print(a, r, () => [...r.diagnostics.map(formatDiagnostic), r.ok ? `reloaded: version ${r.version}` : 'invalid; still on the last valid version'].join('\n'));
+      await warnIfStale(home);
       return r.ok ? 0 : 1;
     }
     case 'status': {
       const s = (await api(home, 'GET', '/api/status')) as Record<string, unknown>;
       print(a, s, () => Object.entries(s).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : String(v)}`).join('\n'));
+      await warnIfStale(home, s as { commit?: string | null });
       return 0;
     }
     case 'items': {

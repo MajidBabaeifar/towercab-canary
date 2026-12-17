@@ -81,6 +81,24 @@ A plain Claude Code session can learn to drive tcb without extra setup.
   line ends with `other repos <n>`. A matching ticket keeps its repo as written.
 - Verified by: `sources: --repo loads only that repo's tickets`
 
+### CLI-7 · Old server, new code
+
+tcb says so when the running server was started from older code than the checkout, so a flow
+that `tcb validate` accepts but `tcb reload` rejects is not mistaken for a bug in the flow file.
+
+- At start the server records the git commit (`HEAD`) of its own code; `tcb status` shows it as
+  `commit` (`/api/status`). A copy of tcb that is not the top of a git repository (no `.git`, or
+  only a folder inside another repository) records no commit (`null`) and never warns.
+- `tcb status`, `tcb reload` and `tcb validate` compare that commit with the commit of the CLI's
+  own code and, when they differ, print to stderr
+  `tcb: the server runs <commit>, the code is <commit>: restart it (tcb stop && tcb start)`
+  (commits shortened to 7 characters). The exit code does not change. `validate` without a
+  running server says nothing.
+- The UI shows the same sentence as a small notice at the top of the sidebar (`stale` in
+  `/api/state`, the checkout's commit looked up at most every 5 s).
+- Verified by: `cli: status, reload and validate say when the server runs older code`,
+  `cli: a copy without git shows no commit and no warning`, `manual: the sidebar notice after a new commit`
+
 ### CLI-8 · A doctor for the machine
 
 `tcb doctor` tells you, before you start items, whether this machine can run them, and what to do

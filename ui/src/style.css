@@ -37,6 +37,7 @@ input:focus, textarea:focus { outline: none; border-color: var(--accent); }
 .resizer { width: 4px; cursor: col-resize; background: var(--line); flex: none; }
 .resizer:hover { background: var(--accent); }
 .list { flex: 1; overflow-y: auto; padding-bottom: 8px; }
+.notice { color: var(--you); padding: 4px 10px; font-size: 11px; border-bottom: 1px solid var(--line); }
 .banner { background: #4a1d1d; color: #ffd6d6; padding: 6px 10px; font-size: 12px; white-space: pre-wrap; font-family: var(--mono); }
 .section-title { display: flex; justify-content: space-between; padding: 10px 12px 4px; color: var(--muted); font-weight: 600; font-size: 12px; cursor: pointer; user-select: none; text-transform: none; }
 .row { padding: 5px 12px 6px 10px; cursor: pointer; border-left: 2px solid transparent; }

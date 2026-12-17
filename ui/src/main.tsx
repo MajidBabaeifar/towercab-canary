@@ -46,6 +46,7 @@ type SessionView = {
 type State = {
   workflow: { name: string; version: number; levels: string[]; level_notes: Record<string, string> } | null;
   invalid: string[] | null;
+  stale: string | null;
   sections: { id: string; title: string; items: Row[] }[];
   your_move: number;
   counts: { working: number };
@@ -766,6 +767,7 @@ function App() {
       <div class="body">
         <div class="sidebar" style={{ width: `${width}px` }}>
           {state?.invalid && <div class="banner">Workflow invalid; still running the last valid version. Fix it, then tcb reload:{'\n'}{state.invalid.slice(0, 6).join('\n')}</div>}
+          {state?.stale && <div class="notice">{state.stale}</div>}
           <div class="list">
             <div class="flow-row">{state?.workflow ? `${state.workflow.name} · v${state.workflow.version}` : 'no workflow loaded'}</div>
             {state?.sections.map((s) => (
