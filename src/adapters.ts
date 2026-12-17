@@ -70,7 +70,7 @@ export function effectiveActor(a: AgentActor, level: string): AgentActor {
   return { ...a, model: pl.model ?? a.model, permissions: pl.permissions ?? a.permissions, args: pl.args ?? a.args };
 }
 
-const PERMISSION_MODE = { read_only: 'default', edit: 'acceptEdits', auto: 'bypassPermissions' } as const;
+const PERMISSION_MODE = { read_only: 'default', edit: 'acceptEdits', auto: 'auto' } as const;
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
 
 /** Read-only commands an agent may run without asking (ENG-20). They read files and git history and change nothing. */

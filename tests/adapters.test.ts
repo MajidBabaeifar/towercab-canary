@@ -37,7 +37,7 @@ test('adapters: claude argv carries permission mode and mcp config', () => {
   const at = (f: string) => l.argv[l.argv.indexOf(f) + 1];
   assert.equal(l.argv[0], 'claude');
   assert.equal(at('--model'), 'opus');
-  assert.equal(at('--permission-mode'), 'bypassPermissions');
+  assert.equal(at('--permission-mode'), 'auto');
   const mcp = JSON.parse(at('--mcp-config'));
   assert.deepEqual(mcp.mcpServers.tcb.args.slice(-1), ['mcp']);
   assert.equal(mcp.mcpServers.tcb.env.TCB_SESSION, 's1');
