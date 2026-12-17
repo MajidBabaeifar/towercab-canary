@@ -12,7 +12,7 @@ import { WfServer } from '../server/server.ts';
 import { Sessions } from '../sessions.ts';
 import { Store } from '../store.ts';
 import { Clock } from '../util/clock.ts';
-import { parseDuration } from '../util/duration.ts';
+import { formatAge, parseDuration } from '../util/duration.ts';
 import { doctor, formatChecks } from './doctor.ts';
 import { GUIDE, installSkill, matches, type Row, screenText, startServer, stopServer, type WaitFor } from './headless.ts';
 
@@ -392,8 +392,9 @@ export async function main(argv: string[]): Promise<number> {
     case 'items': {
       const qs = new URLSearchParams();
       for (const k of ['section', 'stage', 'status']) if (a.flags[k]) qs.set(k, String(a.flags[k]));
-      const rows = (await api(home, 'GET', `/api/items?${qs}`)) as { key: string; name: string; section: string; stage: string; reason: string; progress: { state: string; gate: boolean }[] }[];
-      print(a, rows, () => rows.map((r) => `${r.key.padEnd(6)} ${bar(r.progress).padEnd(14)} ${r.section.padEnd(13)} ${r.name}  — ${r.reason}`).join('\n') || '(no items)');
+      const rows = (await api(home, 'GET', `/api/items?${qs}`)) as { key: string; name: string; autonomy: string; section: string; section_since: number; stage: string; reason: string; progress: { state: string; gate: boolean }[] }[];
+      const now = Date.now();
+      print(a, rows, () => rows.map((r) => `${r.key.padEnd(6)} ${bar(r.progress).padEnd(14)} ${r.autonomy.padEnd(3)} ${r.section.padEnd(13)} ${formatAge(now - r.section_since).padEnd(7)} ${r.name}  — ${r.reason}`).join('\n') || '(no items)');
       return 0;
     }
     case 'show': {

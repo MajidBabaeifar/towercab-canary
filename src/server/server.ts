@@ -21,7 +21,7 @@ function keptToken(runDir: string): string | null {
   }
 }
 import { Hub, parseItemId, TOOL_DOCS, TOOLS_BY_ROLE } from '../engine/hub.ts';
-import { OpError, runOp, SECTION_TITLES, sectionOf, type OpAction, type Section } from '../engine/ops.ts';
+import { OpError, runOp, SECTION_TITLES, type OpAction, type Section } from '../engine/ops.ts';
 import { loadSource, parseLine } from '../engine/sources.ts';
 import { FINAL, type Item } from '../store.ts';
 
@@ -240,7 +240,7 @@ export class WfServer {
   }
 
   row(item: Item) {
-    const s = sectionOf(this.e, item, this.hub.coordinatorDown(item));
+    const s = this.hub.section(item);
     const wf = this.e.flow(item.version_id);
     const stage = wf.stages[item.stage];
     return {
@@ -258,6 +258,7 @@ export class WfServer {
       stage: item.stage,
       autonomy: item.autonomy,
       section: s.section,
+      section_since: s.since,
       reason: s.reason,
       progress: this.e.progress(item),
       rev: item.rev,

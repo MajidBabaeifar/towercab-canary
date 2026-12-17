@@ -9,7 +9,7 @@ import type { AgentActor, AgentHostDef } from '../config/types.ts';
 import { FINAL, type Decision, type Item, type SessionRow } from '../store.ts';
 import type { Engine } from './engine.ts';
 import { choiceLabels, entryContext, informLine, informText, stageTitle } from './explain.ts';
-import { OpError, runOp, sectionOf, waitsForPerson, type OpAction } from './ops.ts';
+import { OpError, runOp, sectionOf, waitsForPerson, type OpAction, type Section } from './ops.ts';
 
 const IMPORTANT = ['blocked', 'gate_opened', 'child_question', 'talk_required', 'done'];
 const OWN_INITIATIVE: OpAction[] = ['note', 'name', 'escalate', 'ask', 'ask_clear', 'rerun', 'set_autonomy'];
@@ -58,6 +58,7 @@ export class Hub {
   crashes = new Map<string, number[]>();
   lineBuf = new Map<string, string>();
   private timer?: NodeJS.Timeout;
+  private sectionsAt = 0;
   private finalTimers = new Map<number, NodeJS.Timeout>();
 
   constructor(e: Engine) {
@@ -233,6 +234,17 @@ export class Hub {
     return !!row && row.state === 'crashed';
   }
 
+  /** The item's section and since when it has been there (ENG-14, CLI-9). */
+  section(item: Item): { section: Section; reason: string; since: number } {
+    const sec = sectionOf(this.e, item, this.coordinatorDown(item));
+    const seen = this.e.store.itemSection(item.id);
+    if (seen?.section === sec.section) return { ...sec, since: seen.since };
+    // first sight of an item from before tracking: its last update if final, else its stage entry
+    const since = seen ? this.e.now() : FINAL.includes(item.status) ? item.updated_at : (this.e.store.trail(item.id).at(-1)?.ts ?? item.created_at);
+    this.e.store.setItemSection(item.id, sec.section, since);
+    return { ...sec, since };
+  }
+
   // ------------------------------------------------------------ informs (AGT-3)
 
   private onEvent(ev: { item: number | null; type: string; data: Record<string, unknown> }) {
@@ -309,6 +321,11 @@ export class Hub {
         this.e.changed(d.item_id);
       }
     }
+    // when each open item entered its section, noticed within a second even if nobody looks (CLI-9)
+    if (now - this.sectionsAt >= 1000) {
+      this.sectionsAt = now;
+      for (const it of this.e.store.items()) if (!FINAL.includes(it.status) || this.e.store.itemSection(it.id)?.section !== 'done') this.section(it);
+    }
     // sessions' output times for the store (used by sections and the UI)
     for (const [id, l] of this.e.sessions.live) {
       const row = this.e.store.session(id);
@@ -354,7 +371,7 @@ export class Hub {
   }
 
   describe(item: Item) {
-    const sec = sectionOf(this.e, item, this.coordinatorDown(item));
+    const sec = this.section(item);
     const wf = this.e.flow(item.version_id);
     const stage = wf.stages[item.stage];
     const ctx = entryContext(this.e.store, wf, item);
@@ -378,6 +395,7 @@ export class Hub {
       route: item.route,
       stage: item.stage,
       section: sec.section,
+      section_since: sec.since,
       reason: sec.reason,
       rev: item.rev,
       carried: item.carried,

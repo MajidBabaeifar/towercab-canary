@@ -18,3 +18,12 @@ export function isDuration(s: unknown): boolean {
     return false;
   }
 }
+
+/** How long something has lasted, rounded down: "<1 min", "12 min", "3 h", "2 d" (CLI-9). */
+export function formatAge(ms: number): string {
+  const min = Math.floor(Math.max(0, ms) / 60_000);
+  if (min < 1) return '<1 min';
+  if (min < 60) return `${min} min`;
+  if (min < 24 * 60) return `${Math.floor(min / 60)} h`;
+  return `${Math.floor(min / (24 * 60))} d`;
+}
