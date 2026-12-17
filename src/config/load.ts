@@ -6,7 +6,11 @@ import { isMap, LineCounter, parseDocument, type Document } from 'yaml';
 import { ExprError, names, parse as parseExpr } from '../expr.ts';
 import { isDuration, parseDuration } from '../util/duration.ts';
 import type {
+  Access,
+  HostDef,
+  InterviewDef,
   LevelDef,
+  RepoDef,
   ActorDef,
   AgentHostDef,
   Command,
@@ -43,9 +47,14 @@ const TOP_KEYS = [
   'coordinator',
   'naming',
   'stages',
+  'repos',
+  'hosts',
+  'interview',
 ];
-/** Keys kept for later versions of tc; using them now is E900. */
+/** Keys kept for later versions of tcb; using them now is E900. */
 const RESERVED_KEYS = ['plugins', 'hooks', 'triggers', 'secrets', 'schedules', 'teams', 'remotes'];
+/** ENG-16: the stage tcb puts before the route when a ticket lacks what the flow needs */
+export const INTERVIEW_STAGE = '@interview';
 const INFORM_EVENTS = ['gate_opened', 'blocked', 'step_failed', 'verdict', 'child_question', 'talk_required', 'done'];
 export const SPECIAL_TARGETS = ['@start', 'done', 'dropped', 'blocked'];
 const BUILTIN_ADAPTERS = ['claude', 'shell', 'mock', 'codex', 'opencode'];
@@ -226,7 +235,7 @@ function strMap(ctx: Ctx, path: Path, v: unknown): Record<string, string> {
   return out;
 }
 
-/** `${var.x}` substitution in every string, recursively. Runtime `${TC_*}` stay as they are. */
+/** `${var.x}` substitution in every string, recursively. Runtime `${TCB_*}` stay as they are. */
 function substitute(v: unknown, vars: Obj, ctx: Ctx, path: Path): unknown {
   if (typeof v === 'string') {
     const whole = /^\$\{var\.([\w.-]+)\}$/.exec(v);
@@ -286,8 +295,8 @@ function merge(a: Obj, b: Obj): Obj {
 
 function build(raw0: Obj, ctx: Ctx): Workflow {
   for (const k of Object.keys(raw0)) {
-    if (RESERVED_KEYS.includes(k)) ctx.err([k], 'E900', `'${k}' is reserved for a later version of tc`);
-    else if (k === 'global') ctx.err([k], 'E101', "the global agent was removed: drive tc from any shell or Claude session with the tc CLI ('tc guide')");
+    if (RESERVED_KEYS.includes(k)) ctx.err([k], 'E900', `'${k}' is reserved for a later version of tcb`);
+    else if (k === 'global') ctx.err([k], 'E101', "the global agent was removed: drive tcb from any shell or Claude session with the tcb CLI ('tcb guide')");
     else if (!TOP_KEYS.includes(k)) ctx.err([k], 'E101', `unknown top-level key '${k}'`);
   }
   const version = raw0.version;
@@ -340,6 +349,10 @@ function build(raw0: Obj, ctx: Ctx): Workflow {
   if (version === 2 && !coordinator) ctx.err(['coordinator'], 'E102', 'is required in version 2');
   const naming = buildNaming(ctx, raw.naming);
   lintWorkflow(ctx, stages, workflows);
+  const hosts = buildHosts(ctx, raw.hosts);
+  const repos = buildRepos(ctx, raw.repos, hosts);
+  const interview = buildInterview(ctx, raw.interview, stages, actors, coordinator);
+  if (interview) stages[INTERVIEW_STAGE] = interviewStage(interview);
   // WF-16: what a level passes must be an approval id or a stage id with an approval
   const approvals = new Set<string>();
   for (const st of Object.values(stages))
@@ -368,6 +381,110 @@ function build(raw0: Obj, ctx: Ctx): Workflow {
     coordinator,
     naming,
     stages,
+    repos,
+    hosts,
+    interview,
+  };
+}
+
+/** REPO-2 */
+function buildHosts(ctx: Ctx, v: unknown): Record<string, HostDef> {
+  const out: Record<string, HostDef> = {};
+  if (v === undefined) return out;
+  if (!isObj(v)) {
+    ctx.err(['hosts'], 'E103', 'must be a mapping of host ids');
+    return out;
+  }
+  for (const [id, h] of Object.entries(v)) {
+    const p = ['hosts', id];
+    if (!isObj(h)) {
+      ctx.err(p, 'E103', 'must be a mapping {kind, url}');
+      continue;
+    }
+    keys(ctx, p, h, ['kind', 'url']);
+    const kind = str(ctx, [...p, 'kind'], h.kind, true);
+    if (kind && kind !== 'github') ctx.err([...p, 'kind'], 'E111', `host kind '${kind}' is not supported yet (only github)`);
+    const url = str(ctx, [...p, 'url'], h.url) ?? (kind === 'github' ? 'https://github.com' : '');
+    out[id] = { id, kind: 'github', url };
+  }
+  return out;
+}
+
+/** REPO-1 */
+function buildRepos(ctx: Ctx, v: unknown, hosts: Record<string, HostDef>): Record<string, RepoDef> {
+  const out: Record<string, RepoDef> = {};
+  if (v === undefined) return out;
+  if (!isObj(v)) {
+    ctx.err(['repos'], 'E103', 'must be a mapping of repository names');
+    return out;
+  }
+  for (const [id, r] of Object.entries(v)) {
+    const p = ['repos', id];
+    if (!isObj(r)) {
+      ctx.err(p, 'E103', 'must be a mapping {remote | path, base_branch}');
+      continue;
+    }
+    keys(ctx, p, r, ['remote', 'path', 'base_branch']);
+    const remote = str(ctx, [...p, 'remote'], r.remote);
+    const path = str(ctx, [...p, 'path'], r.path);
+    if (!!remote === !!path) ctx.err(p, 'E102', 'needs exactly one of remote or path');
+    if (remote) {
+      const m = /^([\w.-]+):([\w.-]+\/[\w.-]+)$/.exec(remote);
+      if (!m) ctx.err([...p, 'remote'], 'E103', 'must be <host>:<owner>/<name>, like github:octo/shop');
+      else if (m[1] !== 'github' && !hosts[m[1]]) ctx.err([...p, 'remote'], 'E104', `unknown host '${m[1]}'`);
+    }
+    out[id] = { id, remote, path, base_branch: str(ctx, [...p, 'base_branch'], r.base_branch) };
+  }
+  return out;
+}
+
+/** ENG-16: the interview runs only when a stage has needs. */
+function buildInterview(ctx: Ctx, v: unknown, stages: Record<string, StageDef>, actors: Record<string, ActorDef>, coordinator: AgentHostDef | undefined): InterviewDef | undefined {
+  const o = isObj(v) ? v : {};
+  if (v !== undefined && !isObj(v)) ctx.err(['interview'], 'E103', 'must be a mapping {actor, prompt, max_visits}');
+  keys(ctx, ['interview'], o, ['actor', 'prompt', 'max_visits']);
+  const actor = str(ctx, ['interview', 'actor'], o.actor) ?? coordinator?.actor;
+  if (o.actor !== undefined && actor && actors[actor]?.kind !== 'agent') ctx.err(['interview', 'actor'], 'E104', `'${actor}' is not an agent actor`);
+  let prompt: string | undefined;
+  if (o.prompt !== undefined) {
+    prompt = homePath(ctx, ['interview', 'prompt'], o.prompt);
+    if (prompt && !existsSync(resolve(ctx.home, prompt))) ctx.err(['interview', 'prompt'], 'E104', `prompt file '${prompt}' does not exist`);
+  }
+  const mv = o.max_visits ?? 3;
+  if (!(Number.isInteger(mv) && (mv as number) > 0)) ctx.err(['interview', 'max_visits'], 'E103', 'must be a positive integer');
+  const needy = Object.values(stages).find((s) => Object.keys(s.needs).length);
+  if (!needy) return undefined;
+  if (!actor) {
+    ctx.err(['interview'], 'E102', `stage '${needy.id}' has needs, so an interview actor is required: set interview.actor or a coordinator`);
+    return undefined;
+  }
+  return { actor, prompt, max_visits: Number(mv) };
+}
+
+function interviewStage(iv: InterviewDef): StageDef {
+  return {
+    id: INTERVIEW_STAGE,
+    title: 'Interview',
+    phase: 'Interview',
+    progress: 'show',
+    steps: [
+      {
+        id: 'interview',
+        kind: 'agent',
+        actor: iv.actor,
+        session: { context: 'fresh' },
+        args: [],
+        retry: 0,
+        allow_failure: false,
+        on_restart: 'resume',
+        output: { fields: INTERVIEW_STAGE },
+        inputs: {},
+      },
+    ],
+    gate: [],
+    on: {},
+    max_visits: iv.max_visits,
+    needs: {},
   };
 }
 
@@ -474,15 +591,18 @@ function buildDefaults(ctx: Ctx, d: Obj): Defaults {
   };
 }
 
-function bool(ctx: Ctx, path: Path, v: unknown): boolean {
-  if (v === undefined) return false;
+function bool(ctx: Ctx, path: Path, v: unknown, fallback = false): boolean {
+  if (v === undefined) return fallback;
   if (typeof v !== 'boolean') ctx.err(path, 'E103', 'must be true or false');
   return v === true;
 }
 
 function buildSecurity(ctx: Ctx, v: unknown): Workflow['security'] {
   const s = isObj(v) ? v : {};
-  keys(ctx, ['security'], s, ['unsafe_agent_args', 'env_deny', 'agent_disallowed_commands', 'allow_push', 'pretrust_workspaces']);
+  keys(ctx, ['security'], s, ['unsafe_agent_args', 'env_deny', 'agent_disallowed_commands', 'allow_push', 'pretrust_workspaces', 'agent_access']);
+  const aa = isObj(s.agent_access) ? s.agent_access : {};
+  if (s.agent_access !== undefined && !isObj(s.agent_access)) ctx.err(['security', 'agent_access'], 'E103', 'must be a mapping {push, network, secrets}');
+  keys(ctx, ['security', 'agent_access'], aa, ['push', 'network', 'secrets']);
   if (s.allow_push !== undefined) ctx.err(['security', 'allow_push'], 'E108', 'pushing is set per actor: give the actor that may push `push: true` (SAF-5)');
   const u = s.unsafe_agent_args ?? 'refuse';
   if (u !== 'refuse' && u !== 'allow') ctx.err(['security', 'unsafe_agent_args'], 'E103', 'must be refuse or allow');
@@ -491,7 +611,18 @@ function buildSecurity(ctx: Ctx, v: unknown): Workflow['security'] {
     env_deny: s.env_deny === undefined ? ['*TOKEN*', '*SECRET*', '*PASSWORD*', '*_KEY', 'AWS_*'] : strList(ctx, ['security', 'env_deny'], s.env_deny),
     agent_disallowed_commands: strList(ctx, ['security', 'agent_disallowed_commands'], s.agent_disallowed_commands),
     pretrust_workspaces: s.pretrust_workspaces !== false,
+    agent_access: {
+      push: bool(ctx, ['security', 'agent_access', 'push'], aa.push),
+      network: bool(ctx, ['security', 'agent_access', 'network'], aa.network),
+      secrets: bool(ctx, ['security', 'agent_access', 'secrets'], aa.secrets),
+    },
   };
+}
+
+/** SAF-6: an actor's own push/network/secrets keys, else security.agent_access. */
+function access(ctx: Ctx, p: Path, a: Obj, security: Workflow['security']): Access {
+  const d = security.agent_access;
+  return { push: bool(ctx, [...p, 'push'], a.push, d.push), network: bool(ctx, [...p, 'network'], a.network, d.network), secrets: bool(ctx, [...p, 'secrets'], a.secrets, d.secrets) };
 }
 
 export const UNSAFE_AGENT_ARGS = ['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions', '--yolo'];
@@ -518,7 +649,7 @@ function buildActors(
       keys(ctx, p, a, ['human', 'description']);
       out[id] = { id, kind: 'human', description: str(ctx, [...p, 'description'], a.description) };
     } else if (a.run !== undefined) {
-      keys(ctx, p, a, ['run', 'timeout', 'idempotent', 'writes', 'env', 'push']);
+      keys(ctx, p, a, ['run', 'timeout', 'idempotent', 'writes', 'env', 'push', 'network', 'secrets']);
       const run = cmd(ctx, [...p, 'run'], a.run);
       out[id] = {
         id,
@@ -528,10 +659,10 @@ function buildActors(
         idempotent: a.idempotent === true,
         writes: a.writes === undefined ? undefined : strList(ctx, [...p, 'writes'], a.writes),
         env: strMap(ctx, [...p, 'env'], a.env),
-        push: bool(ctx, [...p, 'push'], a.push),
+        ...access(ctx, p, a, security),
       };
     } else if (a.adapter !== undefined || a.model !== undefined || a.command !== undefined || a.mock !== undefined) {
-      keys(ctx, p, a, ['adapter', 'model', 'permissions', 'args', 'per_level', 'command', 'mock', 'writes', 'env', 'push', 'keep_env']);
+      keys(ctx, p, a, ['adapter', 'model', 'permissions', 'args', 'per_level', 'command', 'mock', 'writes', 'env', 'push', 'network', 'secrets', 'keep_env']);
       const adapter = str(ctx, [...p, 'adapter'], a.adapter) ?? 'claude';
       if (!BUILTIN_ADAPTERS.includes(adapter) && !adapters[adapter])
         ctx.err([...p, 'adapter'], 'E104', `unknown adapter '${adapter}'`);
@@ -557,7 +688,7 @@ function buildActors(
         mock: a.mock === undefined ? undefined : homePath(ctx, [...p, 'mock'], a.mock),
         writes: a.writes === undefined ? undefined : strList(ctx, [...p, 'writes'], a.writes),
         env: strMap(ctx, [...p, 'env'], a.env),
-        push: bool(ctx, [...p, 'push'], a.push),
+        ...access(ctx, p, a, security),
         keep_env: strList(ctx, [...p, 'keep_env'], a.keep_env),
       };
     } else ctx.err(p, 'E103', 'cannot tell the actor kind: give adapter/model (agent), run (script) or human: true');
@@ -622,7 +753,7 @@ function buildSources(ctx: Ctx, v: unknown): Record<string, SourceDef> {
         priority: d.priority as number | undefined,
         labels: d.labels === undefined ? undefined : strList(ctx, [...p, 'defaults', 'labels'], d.labels),
       },
-      branch: str(ctx, [...p, 'branch'], s.branch) ?? 'tc/{id}-{slug}',
+      branch: str(ctx, [...p, 'branch'], s.branch) ?? 'tcb/{id}-{slug}',
       actor_overrides: strMap(ctx, [...p, 'actor_overrides'], s.actor_overrides) as Record<string, 'mock'>,
       workflow: str(ctx, [...p, 'workflow'], s.workflow),
     };
@@ -845,7 +976,7 @@ function buildStages(ctx: Ctx, v: unknown, actors: Record<string, ActorDef>, def
       ctx.err(p, 'E103', 'must be a mapping');
       return;
     }
-    keys(ctx, p, s, ['id', 'title', 'phase', 'description', 'progress', 'steps', 'gate', 'on', 'max_visits', 'on_exhausted']);
+    keys(ctx, p, s, ['id', 'title', 'phase', 'description', 'progress', 'steps', 'gate', 'on', 'max_visits', 'on_exhausted', 'needs']);
     const id = str(ctx, [...p, 'id'], s.id, true);
     if (!id) return;
     if (out[id]) ctx.err([...p, 'id'], 'E112', `duplicate stage id '${id}'`);
@@ -885,6 +1016,7 @@ function buildStages(ctx: Ctx, v: unknown, actors: Record<string, ActorDef>, def
       on,
       max_visits: mv === 'unbounded' ? 'unbounded' : Number(mv),
       on_exhausted: s.on_exhausted === undefined ? undefined : buildEdge(ctx, [...p, 'on_exhausted'], s.on_exhausted, stageIds),
+      needs: strMap(ctx, [...p, 'needs'], s.needs),
     };
   });
   // `resume <step>` may name a step of any stage

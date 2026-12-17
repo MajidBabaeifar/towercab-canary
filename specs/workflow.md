@@ -6,7 +6,7 @@ Prefix: WF
 ## Purpose
 
 One YAML file, `<home>/workflow.yaml`, says which stages a work item goes through, who runs each
-step, and where the item goes next. tc checks it before using it.
+step, and where the item goes next. tcb checks it before using it.
 
 ## Requirements
 
@@ -16,7 +16,7 @@ The file has a fixed set of top-level keys, and a few of them are required.
 
 - Keys: `version` (1 or 2), `name`, `description`, `templates`, `variables`, `sources`, `actors`,
   `adapters`, `autonomy`, `limits`, `security`, `defaults`, `workflows`, `coordinator`, `naming`,
-  `stages`. Unknown keys are errors; `global` (the removed global agent) is an error that points to
+  `stages`, `repos`, `hosts`, `interview`. Unknown keys are errors; `global` (the removed global agent) is an error that points to
   the CLI (CLI-3).
 - Required: `version`, `name`, at least one actor, one source and one stage. Version 2 also requires
   `coordinator`.
@@ -43,8 +43,8 @@ Durations, commands and paths follow one set of rules everywhere.
 
 A file can reuse values and blocks instead of repeating them.
 
-- `variables` are read as `${var.x}`; `${TC_HOME}`, `${TC_ITEM}`, `${TC_WORKSPACE}`, `${TC_STAGE}`,
-  `${TC_STEP}` are filled at run time. `templates.<name>` holds a mapping that any mapping in
+- `variables` are read as `${var.x}`; `${TCB_HOME}`, `${TCB_ITEM}`, `${TCB_WORKSPACE}`, `${TCB_STAGE}`,
+  `${TCB_STEP}` are filled at run time. `templates.<name>` holds a mapping that any mapping in
   `stages`, `actors` or `steps` can pull in with `extends: <name>`; the local keys win.
 - Verified by: `workflow: extends merges a template under local keys`, `workflow: variables are substituted`
 
@@ -55,7 +55,7 @@ A source is where items come from.
 - Kinds: `manual`, `mock` (`path` glob of fixture files), `plugin` (`module`, `options`).
 - Keys: `autonomy_from` (`{label: regex}` or `{field}`), `require_autonomy`, `accept` (expression) +
   `accept_reason`, `defaults` (repo, base_branch, priority, labels), `branch` (default
-  `tc/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route).
+  `tcb/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route).
 - Verified by: `sources: mock source loads fixtures`, `sources: accept refuses with the reason`,
   `sources: autonomy from a label`
 
@@ -64,10 +64,11 @@ A source is where items come from.
 An actor is who runs a step, and its kind follows from its keys.
 
 - `agent`: adapter, model, `permissions` (read_only | edit | auto), args, `per_level`, command,
-  mock, writes, env, `push`, `keep_env`.
-- `script`: `run`, `timeout` (default PT30M), `idempotent`, writes, env, `push`.
-- `push: true` lets the actor's sessions reach the git remote and GitHub (SAF-5); `keep_env` lists
-  variables that `env_deny` would otherwise remove (for example `GH_TOKEN`).
+  mock, writes, env, `push`, `network`, `secrets`, `keep_env`.
+- `script`: `run`, `timeout` (default PT30M), `idempotent`, writes, env, `push`, `network`, `secrets`.
+- `push`, `network` and `secrets` say what the actor may reach (SAF-5, SAF-6); left out, they come
+  from `security.agent_access`. `keep_env` lists variables that `env_deny` would otherwise remove
+  (for example `GH_TOKEN`).
 - `human`: `human: true`, description.
 - `adapters.<id>`: command, extra_args, env, prompt_patterns.
 - Verified by: `workflow: actor kind follows its keys`
@@ -79,7 +80,7 @@ Global settings steer autonomy levels, concurrency, safety and fallbacks.
 - `autonomy`: `levels` (lowest first, WF-16), `default`, `raise_after_start: allow|refuse`.
 - `limits`: `max_running_sessions` (4), `max_live_coordinators` (8).
 - `security`: `unsafe_agent_args: refuse|allow`, `env_deny` (globs), `agent_disallowed_commands`,
-  `pretrust_workspaces`. `security.allow_push` is an error (E108) that says pushing is set per
+  `pretrust_workspaces`, `agent_access` (SAF-6). `security.allow_push` is an error (E108) that says pushing is set per
   actor with `push: true`.
 - `defaults`: session, retries, timeouts, visit caps, workspace, repo/base branch, shell and lint
   rules, `person_quiet` (PT60S), `output_nudges` (2).
@@ -98,7 +99,7 @@ An item takes the first workflow (route) whose condition is true.
 A stage runs its steps, then its gate, then follows an edge.
 
 - Keys: `id`, `title`, `phase` (default title), `description`, `progress: show|hide`, `steps`,
-  `gate`, `on`, `max_visits`, `on_exhausted`. Stages are a library: each workflow lists which ones
+  `gate`, `on`, `max_visits`, `on_exhausted`, `needs` (ENG-16). Stages are a library: each workflow lists which ones
   are on its line.
 - Verified by: `workflow: route naming an unknown stage is an error`
 
@@ -107,7 +108,9 @@ A stage runs its steps, then its gate, then follows an edge.
 Each step names exactly one way of being run.
 
 - `actor: <agent>` needs `prompt` and a `session` with `context` (fresh | continue | resume
-  `<step>`), optional `talk: required`, `complete: person`, `available.until`.
+  `<step>`), optional `talk: required`, `complete: person`, `available.until`. `continue` and
+  `resume` open the earlier conversation and send the new try's prompt in it; only a try
+  interrupted by a restart is resumed without a prompt.
 - `actor: <script>` with `args`; `actor: <human>`: one enum output lists the outcomes;
   `actors: [a, b]` runs in parallel, aggregate `all_pass`; `wait:` polls with `until`, `every`
   (min PT10S), `outcomes`, `person_outcomes`, `timeout: {after, outcome}`, `retry`,
@@ -161,7 +164,7 @@ Conditions are small expressions over the item and its run.
 
 ### WF-15 · Validation
 
-`tc validate` reports problems with their place in the file, and every valid load is a new version.
+`tcb validate` reports problems with their place in the file, and every valid load is a new version.
 
 - Errors carry `file:line:col`. Warnings are lint rules that `defaults.lint.<rule>: off` silences.
   Reserved future keys are rejected with E900.
@@ -176,7 +179,7 @@ own, so one place says what an item at that level is trusted with.
 - `autonomy.levels` is a mapping, lowest first: `<level>: {description, passes}`. `passes` lists
   approval ids or stage ids, or is `'*'` for every approval. A list of names (`[a1, a2]`) is still
   read, as levels that pass nothing.
-- When an item reaches an approval its level passes, tc decides it with `approve` (or the first
+- When an item reaches an approval its level passes, tcb decides it with `approve` (or the first
   choice when there is no `approve`) with the comment `autonomy <level>` and an `autonomy_passed`
   event, and the item moves on without waiting. The UI shows each level's description. Everything before the approval in the gate (checks, verdicts) still runs, a
   standing order is applied first, and an escalated item always waits for the person.
@@ -184,6 +187,19 @@ own, so one place says what an item at that level is trusted with.
 - Verified by: `workflow: autonomy levels carry descriptions and passes`,
   `engine: an approval the level passes is decided without waiting`,
   `engine: an escalated item waits even when its level passes the approval`
+
+### WF-17 · Repositories, hosts and the interview
+
+The file can name the repositories its items work on, the git hosts they come from, and how the
+interview runs.
+
+- `repos.<name>`: `{remote: <host>:<owner>/<name>}` or `{path: <folder>}`, plus `base_branch`
+  (REPO-1). `hosts.<id>`: `{kind: github, url}` (REPO-2); any other kind is refused (E111).
+- `interview`: `actor` (an agent; default the coordinator's actor), `prompt` (the flow's own
+  instructions, added to tcb's), `max_visits` (3). A stage with `needs` and no interview actor at
+  all is an error (E102).
+- Verified by: `workflow: repos and hosts are read`, `workflow: unknown host kind is refused`,
+  `workflow: needs without an interview actor is an error`
 
 ## Out of scope
 

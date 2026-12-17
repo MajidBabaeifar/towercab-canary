@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { smallest } from '../src/server/server.ts';
 import { boot, tmpHome, until, wf } from './helpers.ts';
 
 const YAML = wf(`actors:
@@ -34,6 +35,32 @@ test('server: wrong token is 401', async () => {
   } finally {
     await b.close();
   }
+});
+
+test('server: a restart keeps the token', async () => {
+  const home = tmpHome(YAML);
+  const first = await boot(home);
+  const token = first.srv.token;
+  await first.close();
+  const second = await boot(home);
+  try {
+    assert.equal(second.srv.token, token);
+  } finally {
+    await second.close();
+  }
+  writeFileSync(join(home, 'run', 'server.token'), 'short');
+  const third = await boot(home);
+  try {
+    assert.notEqual(third.srv.token, 'short');
+  } finally {
+    await third.close();
+  }
+});
+
+test('server: a terminal open twice fits the smaller viewer', () => {
+  assert.deepEqual(smallest([{ cols: 180, rows: 50 }, { cols: 80, rows: 60 }]), { cols: 80, rows: 50 });
+  assert.deepEqual(smallest([undefined, { cols: 120, rows: 40 }]), { cols: 120, rows: 40 });
+  assert.equal(smallest([undefined]), null);
 });
 
 test('server: foreign host or origin is 403', async () => {
@@ -82,8 +109,8 @@ test('mcp: tools listed by role', async () => {
     const coord = b.hub.coordId(it.id);
     await until(() => b.store.session(coord));
     const list = async (session: string) => {
-      const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/cli/tc.ts', 'mcp'], {
-        env: { ...process.env, TC_URL: `http://127.0.0.1:${b.srv.port}`, TC_TOKEN: b.srv.token, TC_SESSION: session },
+      const p = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/cli/tcb.ts', 'mcp'], {
+        env: { ...process.env, TCB_URL: `http://127.0.0.1:${b.srv.port}`, TCB_TOKEN: b.srv.token, TCB_SESSION: session },
       });
       let out = '';
       p.stdout.on('data', (d) => {
@@ -91,7 +118,7 @@ test('mcp: tools listed by role', async () => {
       });
       p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })}\n`);
       p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' })}\n`);
-      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'tc_item', arguments: {} } })}\n`);
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'tcb_item', arguments: {} } })}\n`);
       await until(() => out.split('\n').filter(Boolean).length >= 3, 8000, 'mcp replies');
       p.kill();
       return out
@@ -100,9 +127,9 @@ test('mcp: tools listed by role', async () => {
         .map((l) => JSON.parse(l));
     };
     const [init, tools, call] = await list(coord);
-    assert.equal(init.result.serverInfo.name, 'tc');
+    assert.equal(init.result.serverInfo.name, 'tcb');
     const names = tools.result.tools.map((t: { name: string }) => t.name);
-    assert.ok(names.includes('tc_op') && names.includes('tc_spawn') && !names.includes('tc_create'));
+    assert.ok(names.includes('tcb_op') && names.includes('tcb_spawn') && !names.includes('tcb_create'));
     assert.match(call.result.content[0].text, /"id": "WI-1"/);
   } finally {
     await b.close();

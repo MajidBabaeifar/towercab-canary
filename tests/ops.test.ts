@@ -113,3 +113,22 @@ stages:
     await b.close();
   }
 });
+
+test('ops: a remembered answer decides later items', async () => {
+  const b = await boot(tmpHome(BASE));
+  try {
+    const first = b.e.create({ title: 'first' });
+    await runOp(b.e, first.id, { action: 'standing_order', args: ['b', 'approve'], opts: { if: 'always', for: 'all' }, reason: 'remember this' });
+    for (const title of ['second', 'third']) {
+      const it = b.e.create({ title });
+      await runOp(b.e, it.id, { action: 'goto', args: ['b'], reason: 'go' });
+      await until(() => b.e.mustItem(it.id).status === 'done');
+      const ap = b.store.decisions(it.id).find((d) => d.ref === 'G');
+      assert.deepEqual([ap?.choice, ap?.comment], ['approve', 'remembered answer']);
+    }
+    await runOp(b.e, first.id, { action: 'standing_order_clear', args: ['b'], opts: { for: 'all' }, reason: 'forget it' });
+    assert.deepEqual(b.store.rememberedAnswers(), {});
+  } finally {
+    await b.close();
+  }
+});

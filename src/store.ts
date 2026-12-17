@@ -1,4 +1,4 @@
-// SQLite state under <home>/run/tc.db (ENG-13).
+// SQLite state under <home>/run/tcb.db (ENG-13).
 
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   state TEXT, agent_session TEXT, log TEXT, interactive INTEGER, flags TEXT DEFAULT '{}', started_at INTEGER,
   ended_at INTEGER, last_output_at INTEGER, last_input_at INTEGER, exit_code INTEGER);
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, item_id INTEGER, ts INTEGER, type TEXT, data TEXT);
+CREATE TABLE IF NOT EXISTS standing_orders (stage TEXT PRIMARY KEY, choice TEXT, cond TEXT, created_at INTEGER);
 CREATE TABLE IF NOT EXISTS owner_prompts (id INTEGER PRIMARY KEY, session_id TEXT, ts INTEGER, text TEXT);
 CREATE TABLE IF NOT EXISTS agent_actions (id INTEGER PRIMARY KEY, session_id TEXT, item_id INTEGER, ts INTEGER, action TEXT);
 `;
@@ -294,6 +295,18 @@ export class Store {
   }
   findDecision(item: number, kind: string, entry: number, ref: string): Decision | undefined {
     return this.one<Decision>('decisions', 'SELECT * FROM decisions WHERE item_id = ? AND kind = ? AND entry = ? AND ref = ? ORDER BY id DESC LIMIT 1', item, kind, entry, ref);
+  }
+  /** ENG-17: answers remembered for every item, by stage. */
+  rememberedAnswers(): Record<string, { choice: string; if: 'verdict_pass' | 'always' }> {
+    const rows = this.db.prepare('SELECT stage, choice, cond FROM standing_orders').all() as { stage: string; choice: string; cond: string }[];
+    return Object.fromEntries(rows.map((r) => [r.stage, { choice: r.choice, if: r.cond as 'verdict_pass' | 'always' }]));
+  }
+  remember(stage: string, choice: string, cond: 'verdict_pass' | 'always', now: number) {
+    this.run('INSERT OR REPLACE INTO standing_orders (stage, choice, cond, created_at) VALUES (?, ?, ?, ?)', stage, choice, cond, now);
+  }
+  forget(stage?: string) {
+    if (stage) this.run('DELETE FROM standing_orders WHERE stage = ?', stage);
+    else this.run('DELETE FROM standing_orders');
   }
   decisions(item: number): Decision[] {
     return this.all<Decision>('decisions', 'SELECT * FROM decisions WHERE item_id = ? ORDER BY id', item);

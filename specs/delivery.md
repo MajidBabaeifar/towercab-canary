@@ -50,9 +50,9 @@ Failures loop back or go to the owner.
 The example's scripts only write local records and replay fixtures in mock mode.
 
 - `mr`, `tracker`, `pipeline`, `staging`, `run-checks`, `test-guard`, `rebranch` write JSONL under
-  `run/records/`; with `TC_MODE=mock` they print fixture values.
+  `run/records/`; with `TCB_MODE=mock` they print fixture values.
 - Verified by: `delivery: scripts write jsonl records`
 
 ## Out of scope
 
-- Real GitLab/Jira; in real mode, settle polls with `tc op <item> force <outcome>`.
+- Real GitLab/Jira; in real mode, settle polls with `tcb op <item> force <outcome>`.

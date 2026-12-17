@@ -5,7 +5,7 @@ Prefix: CLI
 
 ## Purpose
 
-`tc` runs the server and does everything the UI does from a shell.
+`tcb` runs the server and does everything the UI does from a shell.
 
 ## Requirements
 
@@ -13,7 +13,7 @@ Prefix: CLI
 
 Every command shares the same global options and exit codes.
 
-- `tc [--home dir] [--json] <command>`. Exit 0 ok, 1 server error, 2 usage, 3 no server running.
+- `tcb [--home dir] [--json] <command>`. Exit 0 ok, 1 server error, 2 usage, 3 no server running.
 - Verified by: `cli: usage error exits 2`, `cli: no server exits 3`
 
 ### CLI-2 · Commands
@@ -32,7 +32,7 @@ The CLI covers serving, checking, listing, creating, attaching and deciding.
 
 ### CLI-3 · Headless control
 
-tc runs without the UI, and any shell or Claude session can see and steer it with commands.
+tcb runs without the UI, and any shell or Claude session can see and steer it with commands.
 
 - `start [serve options]` runs the server in the background (log in `run/server.log`) and returns
   once it answers; `stop` stops it. `wait [item] [--for your_move|done|blocked] [--timeout PT30M]`
@@ -40,14 +40,14 @@ tc runs without the UI, and any shell or Claude session can see and steer it wit
   `screen <item|session> [--child step] [--lines n]` prints what a session's terminal shows now, as
   plain text, rendered with `@xterm/headless` from its replay log.
 - With `--json` every command prints JSON.
-- Verified by: `cli: start, wait and stop run tc headless`, `cli: screen prints a session's terminal as text`
+- Verified by: `cli: start, wait and stop run tcb headless`, `cli: screen prints a session's terminal as text`
 
 ### CLI-4 · A guide for Claude sessions
 
-A plain Claude Code session can learn to drive tc without extra setup.
+A plain Claude Code session can learn to drive tcb without extra setup.
 
-- `guide` prints how to drive tc from the CLI (what items, stages and decisions are, the commands,
+- `guide` prints how to drive tcb from the CLI (what items, stages and decisions are, the commands,
   and the owner's-word rule: act only on what the person asked). `skill install [--dir d]` writes it
-  as a Claude Code skill to `<d>/tc/SKILL.md` (default `~/.claude/skills`), so any session on the
+  as a Claude Code skill to `<d>/tcb/SKILL.md` (default `~/.claude/skills`), so any session on the
   machine can use it.
 - Verified by: `cli: skill install writes the guide as a Claude Code skill`

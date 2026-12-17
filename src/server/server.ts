@@ -1,4 +1,4 @@
-// Local HTTP + WebSocket API (SAF-1, UI-*, CLI-*). Binds 127.0.0.1, per-launch token, Host/Origin check.
+// Local HTTP + WebSocket API (SAF-1, UI-*, CLI-*). Binds 127.0.0.1, a token kept across restarts, Host/Origin check.
 
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -10,6 +10,16 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { formatDiagnostic } from '../config/load.ts';
 import type { Engine } from '../engine/engine.ts';
 import { stageTitle } from '../engine/explain.ts';
+
+/** SAF-1: the token of the last start, so open windows keep working after a restart. */
+function keptToken(runDir: string): string | null {
+  try {
+    const t = readFileSync(join(runDir, 'server.token'), 'utf8').trim();
+    return /^[A-Za-z0-9_-]{24,}$/.test(t) ? t : null;
+  } catch {
+    return null;
+  }
+}
 import { Hub, parseItemId, TOOL_DOCS, TOOLS_BY_ROLE } from '../engine/hub.ts';
 import { OpError, runOp, SECTION_TITLES, sectionOf, type OpAction, type Section } from '../engine/ops.ts';
 import { loadSource, parseLine } from '../engine/sources.ts';
@@ -36,7 +46,7 @@ export class WfServer {
   constructor(e: Engine, hub: Hub, o: ServeOpts = {}) {
     this.e = e;
     this.hub = hub;
-    this.token = o.token ?? randomBytes(18).toString('base64url');
+    this.token = o.token ?? keptToken(e.runDir) ?? randomBytes(18).toString('base64url');
     this.http = createServer((req, res) => void this.handle(req, res));
     this.wss = new WebSocketServer({ noServer: true });
     this.http.on('upgrade', (req, sock, head) => {
@@ -100,7 +110,7 @@ export class WfServer {
     if (origin && !okHosts.map((h) => `http://${h}`).includes(origin)) return { status: 403, msg: 'Forbidden origin' };
     const url = new URL(req.url ?? '/', 'http://x');
     const auth = String(req.headers.authorization ?? '');
-    const cookie = /(?:^|;\s*)tc_token=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1];
+    const cookie = /(?:^|;\s*)tcb_token=([^;]+)/.exec(String(req.headers.cookie ?? ''))?.[1];
     const given = auth.startsWith('Bearer ') ? auth.slice(7) : (url.searchParams.get('token') ?? cookie);
     if (given !== this.token) return { status: 401, msg: 'Unauthorized' };
     return null;
@@ -129,12 +139,12 @@ export class WfServer {
   private static(url: URL, res: ServerResponse) {
     const token = url.searchParams.get('token');
     const headers: Record<string, string> = {};
-    if (token) headers['set-cookie'] = `tc_token=${token}; HttpOnly; SameSite=Strict; Path=/`;
+    if (token) headers['set-cookie'] = `tcb_token=${token}; HttpOnly; SameSite=Strict; Path=/`;
     let p = normalize(url.pathname).replace(/^\/+/, '');
     if (!p || !existsSync(join(UI_DIST, p)) || statSync(join(UI_DIST, p)).isDirectory()) p = 'index.html';
     const file = join(UI_DIST, p);
     if (!file.startsWith(UI_DIST) || !existsSync(file)) {
-      res.writeHead(200, { 'content-type': 'text/plain', ...headers }).end('tc: the UI is not built. Run npm run build.\n');
+      res.writeHead(200, { 'content-type': 'text/plain', ...headers }).end('tcb: the UI is not built. Run npm run build.\n');
       return;
     }
     // hashed assets may be cached forever; the page itself never, so a rebuilt UI loads at once
@@ -152,7 +162,7 @@ export class WfServer {
     if (method === 'POST' && a === 'reload') return e.reload();
     if (method === 'POST' && a === 'load') return loadSource(e, String(body.source), { repo: body.repo as string | undefined });
     if (a === 'agent') {
-      const sid = String(req.headers['x-tc-session'] ?? '');
+      const sid = String(req.headers['x-tcb-session'] ?? '');
       if (method === 'GET' && b === 'tools') {
         const row = e.store.session(sid);
         const role = row?.role ?? 'step';
@@ -289,12 +299,15 @@ export class WfServer {
     this.clients.add(ws);
     const st = ws as WsState;
     const detach = () => {
-      if (st.attached) {
-        const n = (this.hub.viewers.get(st.attached) ?? 1) - 1;
-        if (n <= 0) this.hub.viewers.delete(st.attached);
-        else this.hub.viewers.set(st.attached, n);
+      const was = st.attached;
+      if (was) {
+        const n = (this.hub.viewers.get(was) ?? 1) - 1;
+        if (n <= 0) this.hub.viewers.delete(was);
+        else this.hub.viewers.set(was, n);
       }
       st.attached = undefined;
+      st.size = undefined;
+      if (was) this.fit(was);
     };
     ws.on('close', () => {
       detach();
@@ -318,13 +331,31 @@ export class WfServer {
         if (!this.e.sessions.get(m.session) && row.role === 'coordinator') void this.hub.wake(m.session);
       } else if (m.t === 'detach') detach();
       else if (m.t === 'input' && st.attached && !st.ro && typeof m.data === 'string') this.hub.personInput(st.attached, m.data);
-      else if (m.t === 'resize' && st.attached && m.cols && m.rows) this.e.sessions.get(st.attached)?.resize(m.cols, m.rows);
+      else if (m.t === 'resize' && st.attached && m.cols && m.rows) {
+        st.size = { cols: m.cols, rows: m.rows };
+        this.fit(st.attached);
+      }
     });
     send(ws, { t: 'changed' });
   }
+
+  /** UI-5: a terminal open in several places takes the smallest size, so it reads well in each. */
+  private fit(session: string) {
+    const live = this.e.sessions.get(session);
+    const size = smallest([...this.clients].filter((c) => (c as WsState).attached === session).map((c) => (c as WsState).size));
+    if (live && size && (size.cols !== live.cols || size.rows !== live.rows)) live.resize(size.cols, size.rows);
+  }
 }
 
-type WsState = WebSocket & { attached?: string; ro?: boolean };
+type Size = { cols: number; rows: number };
+type WsState = WebSocket & { attached?: string; ro?: boolean; size?: Size };
+
+/** The smallest columns and rows among the viewers that told their size; null when none did. */
+export function smallest(sizes: (Size | undefined)[]): Size | null {
+  const known = sizes.filter((s): s is Size => !!s);
+  if (!known.length) return null;
+  return { cols: Math.min(...known.map((s) => s.cols)), rows: Math.min(...known.map((s) => s.rows)) };
+}
 
 function send(ws: WebSocket, m: unknown) {
   if (ws.readyState === 1) ws.send(JSON.stringify(m));

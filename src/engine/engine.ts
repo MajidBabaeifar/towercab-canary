@@ -6,13 +6,14 @@ import { join, resolve } from 'node:path';
 import AjvMod from 'ajv/dist/2020.js';
 import { buildLaunch, effectiveActor, promptPatterns } from '../adapters.ts';
 import { ownedByWf, trustFolder } from '../claude-trust.ts';
-import { loadWorkflowFile } from '../config/load.ts';
-import type { AgentActor, Diagnostic, Edge, EdgeTarget, GateCond, ScriptActor, StageDef, StepDef, Workflow } from '../config/types.ts';
+import { INTERVIEW_STAGE, loadWorkflowFile } from '../config/load.ts';
+import type { ActorDef, AgentActor, Diagnostic, Edge, EdgeTarget, GateCond, ScriptActor, StageDef, StepDef, Workflow } from '../config/types.ts';
 import { evalExpr } from '../expr.ts';
 import { filterEnv, type Sessions } from '../sessions.ts';
 import { FINAL, type Decision, type Item, type SessionRow, type StepRun, type Store } from '../store.ts';
 import type { Clock } from '../util/clock.ts';
-import { branchName, createWorkspace, diff, headCommit, mergeBase, noPushEnv, removeWorkspace } from '../workspace.ts';
+import { baseRef, isCached, resolveRepo, syncRepo } from '../repos.ts';
+import { branchName, createWorkspace, diff, git, headCommit, isGitRepo, mergeBase, noPushEnv, removeWorkspace } from '../workspace.ts';
 import { computeName, exprEnv, itemView, renderTemplate, resolveRef } from './context.ts';
 
 const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as new (o: object) => {
@@ -20,8 +21,8 @@ const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as 
 };
 
 /**
- * When tc itself runs inside a Claude Code session (CLAUDECODE is set), that session's own variables
- * (session ids, sockets, child markers) must not reach tc's agents. Kept: the config dir and the
+ * When tcb itself runs inside a Claude Code session (CLAUDECODE is set), that session's own variables
+ * (session ids, sockets, child markers) must not reach tcb's agents. Kept: the config dir and the
  * provider choices a person sets (CLAUDE_CODE_USE_*).
  */
 export function dropParentClaudeEnv(env: Record<string, string>): Record<string, string> {
@@ -278,7 +279,8 @@ export class Engine extends EventEmitter {
       entry: 0,
       version_id: versionId,
       repo: input.repo ?? source.defaults.repo ?? wf.defaults.repo ?? null,
-      base_branch: input.base_branch ?? source.defaults.base_branch ?? wf.defaults.base_branch,
+      base_branch:
+        input.base_branch ?? source.defaults.base_branch ?? wf.repos[input.repo ?? source.defaults.repo ?? wf.defaults.repo ?? '']?.base_branch ?? wf.defaults.base_branch,
       branch: null,
       workspace: null,
       stage_base: null,
@@ -300,27 +302,106 @@ export class Engine extends EventEmitter {
     const first = wf.workflows.find((w) => w.id === route)?.stages[0] as string;
     const { id: _drop, rev: _rev, ...row } = { ...draft, route, stage: first, name: computeName(wf, draft) };
     const item = this.store.insertItem(row);
-    // workspace
-    if (item.repo && wf.defaults.workspace === 'worktree') {
-      const repo = resolve(this.home, item.repo);
-      const ws = createWorkspace({
-        kind: 'worktree',
-        repo,
-        baseBranch: item.base_branch,
-        branch: branchName(source.branch, item.id, item.title, item.key),
-        dir: join(this.runDir, 'ws', `WI-${item.id}`),
-      });
-      this.store.patchItem(item.id, { workspace: ws.dir, branch: ws.branch, repo }, this.now());
-    } else {
-      const dir = join(this.runDir, 'ws', `WI-${item.id}`);
-      mkdirSync(dir, { recursive: true });
-      this.store.patchItem(item.id, { workspace: dir }, this.now());
+    // ENG-16: a ticket missing what its route needs is interviewed first
+    const missing = wf.interview ? Object.keys(this.missingNeeds(item)) : [];
+    // workspace: at once for a local folder; before the first stage for a remote repository (REPO-3).
+    // A folder that isn't a repository is left to the driver, which blocks the item with the reason (REPO-1).
+    if (!missing.length) {
+      const r = item.repo && wf.defaults.workspace === 'worktree' ? resolveRepo(item.repo, wf, this.home, this.runDir) : null;
+      if (r?.kind === 'local' && isGitRepo(r.path)) {
+        const ws = createWorkspace({
+          kind: 'worktree',
+          repo: r.path,
+          baseBranch: item.base_branch,
+          branch: branchName(source.branch, item.id, item.title, item.key),
+          dir: join(this.runDir, 'ws', `WI-${item.id}`),
+        });
+        this.store.patchItem(item.id, { workspace: ws.dir, branch: ws.branch, repo: r.path }, this.now());
+      } else if (!r && !item.repo) {
+        const dir = join(this.runDir, 'ws', `WI-${item.id}`);
+        mkdirSync(dir, { recursive: true });
+        this.store.patchItem(item.id, { workspace: dir }, this.now());
+      }
     }
     this.event(item.id, 'created', { route, source: sourceId });
-    this.enterStage(this.mustItem(item.id), first, 'created');
+    if (missing.length) this.event(item.id, 'interview', { missing });
+    this.enterStage(this.mustItem(item.id), missing.length ? INTERVIEW_STAGE : first, 'created');
     this.emit('item-created', item.id);
     this.startDriver(item.id);
     return this.mustItem(item.id);
+  }
+
+  /** ENG-16: what the item's route needs that the item has no value for, field → what it is. */
+  missingNeeds(item: Item): Record<string, string> {
+    const wf = this.flow(item.version_id);
+    const out: Record<string, string> = {};
+    for (const sid of wf.workflows.find((w) => w.id === item.route)?.stages ?? [])
+      for (const [k, what] of Object.entries(wf.stages[sid]?.needs ?? {})) {
+        const v = k === 'repo' ? item.repo : k === 'base_branch' ? item.base_branch : item.fields[k];
+        if (!(k in out) && (v === undefined || v === null || (typeof v === 'string' && !v.trim()))) out[k] = what;
+      }
+    return out;
+  }
+
+  /** ENG-16: every need on the item's route, field → what it is, with the stages that need it. */
+  routeNeeds(item: Item): { stage: string; title: string; needs: Record<string, string> }[] {
+    const wf = this.flow(item.version_id);
+    return (wf.workflows.find((w) => w.id === item.route)?.stages ?? []).map((sid) => ({ stage: sid, title: wf.stages[sid]?.title ?? sid, needs: wf.stages[sid]?.needs ?? {} }));
+  }
+
+  /** ENG-16: set the interview's answers on the item. */
+  private applyInterview(item: Item): Item {
+    const run = this.store.lastStepRun(item.id, 'interview', INTERVIEW_STAGE);
+    const answers = (run?.outputs.fields ?? {}) as Record<string, unknown>;
+    const wanted = new Set(this.routeNeeds(item).flatMap((s) => Object.keys(s.needs)));
+    const fields = { ...item.fields };
+    const patch: Partial<Item> = {};
+    for (const [k, v] of Object.entries(answers)) {
+      if (!wanted.has(k) || v === undefined || v === null) continue;
+      if (k === 'repo') patch.repo = String(v);
+      else if (k === 'base_branch') patch.base_branch = String(v);
+      else fields[k] = v;
+    }
+    const repoDef = patch.repo ? this.flow(item.version_id).repos[patch.repo] : undefined;
+    if (repoDef?.base_branch && !('base_branch' in answers)) patch.base_branch = repoDef.base_branch;
+    this.store.patchItem(item.id, { ...patch, fields }, this.now());
+    this.event(item.id, 'interviewed', { fields: Object.keys(answers).filter((k) => wanted.has(k)) });
+    return this.mustItem(item.id);
+  }
+
+  /** REPO-3, ENG-7: make the item's workspace, cloning or fetching a remote repository first. */
+  private async ensureWorkspace(item: Item): Promise<boolean> {
+    const wf = this.flow(item.version_id);
+    const dir = join(this.runDir, 'ws', `WI-${item.id}`);
+    if (wf.defaults.workspace !== 'worktree' || !item.repo) {
+      mkdirSync(dir, { recursive: true });
+      this.store.patchItem(item.id, { workspace: dir }, this.now());
+      return true;
+    }
+    try {
+      const cfg = this.global();
+      const r = resolveRepo(item.repo, cfg, this.home, this.runDir);
+      if (r.kind === 'local' && !isGitRepo(r.path))
+        throw new Error(cfg.repos[item.repo] ? `${r.path} is not a git repository` : `'${item.repo}' is not one of the flow's repos, and ${r.path} is not a git repository`);
+      let repo = r.kind === 'local' ? r.path : r.cache;
+      let base = item.base_branch;
+      if (r.kind === 'remote') {
+        this.event(item.id, 'repo_sync', { repo: `${r.host.id}:${r.name}` });
+        const how = await syncRepo(r);
+        this.event(item.id, how === 'cloned' ? 'repo_cloned' : 'repo_fetched', { repo: `${r.host.id}:${r.name}` });
+        repo = r.cache;
+        base = `origin/${item.base_branch}`;
+      }
+      const cur = this.mustItem(item.id);
+      if (cur.status !== 'active') return false;
+      const source = this.global().sources[item.source];
+      const ws = createWorkspace({ kind: 'worktree', repo, baseBranch: base, branch: branchName(source?.branch ?? 'tcb/{id}-{slug}', item.id, item.title, item.key), dir });
+      this.store.patchItem(item.id, { workspace: ws.dir, branch: ws.branch, repo, stage_base: headCommit(ws.dir) }, this.now());
+      return true;
+    } catch (e) {
+      this.block(item.id, `could not get repository ${item.repo}: ${(e as Error).message}`);
+      return false;
+    }
   }
 
   mustItem(id: number): Item {
@@ -403,6 +484,18 @@ export class Engine extends EventEmitter {
 
   /** Outcome of a stage → next stage (WF-12). */
   transition(item: Item, outcome: string): 'entered' | 'final' | 'blocked' {
+    if (item.stage === INTERVIEW_STAGE && outcome === 'pass') {
+      const it = this.applyInterview(item);
+      const missing = Object.keys(this.missingNeeds(it));
+      const first = this.line(it)[0];
+      if (!missing.length) return this.enterStage(it, first, 'interview: done');
+      const cap = this.flow(it.version_id).interview?.max_visits ?? 3;
+      if (this.store.visits(it.id, INTERVIEW_STAGE) >= cap) {
+        this.block(it.id, `the interview could not fill ${missing.join(', ')}`);
+        return 'blocked';
+      }
+      return this.enterStage(it, INTERVIEW_STAGE, `interview: still missing ${missing.join(', ')}`);
+    }
     const def = this.stageDef(item);
     const reason = `${item.stage}: ${outcome}`;
     const edge = def.on[outcome];
@@ -437,6 +530,17 @@ export class Engine extends EventEmitter {
     for (const d of this.store.openDecisions(id)) this.store.closeDecision(d.id, null, 'item finished', this.now());
     this.store.addTrail(id, status, 0, reason, this.now());
     this.event(id, status === 'done' ? 'done' : status, { reason });
+    // REPO-4: a cached repository's worktree goes; the branch stays in the cache
+    const it = this.mustItem(id);
+    if (it.workspace && isCached(it.repo, this.runDir)) {
+      try {
+        removeWorkspace(it.repo, it.workspace);
+        rmSync(it.workspace, { recursive: true, force: true });
+        this.store.patchItem(id, { workspace: null }, this.now());
+      } catch {
+        /* left for purge */
+      }
+    }
   }
 
   // ------------------------------------------------------------ the driver (ENG-2)
@@ -472,8 +576,12 @@ export class Engine extends EventEmitter {
       // yield to the event loop on every stage, so a loop of instant stages cannot starve it
       await new Promise((r) => setImmediate(r));
       if (signal.aborted) throw new Aborted();
-      const item = this.mustItem(id);
+      let item = this.mustItem(id);
       if (item.status !== 'active') return;
+      if (!item.workspace && item.stage !== INTERVIEW_STAGE) {
+        if (!(await this.ensureWorkspace(item))) return;
+        item = this.mustItem(id);
+      }
       const stage = this.stageDef(item);
       const visit = this.store.visits(id, item.stage);
       let outcome: string | undefined;
@@ -638,32 +746,32 @@ export class Engine extends EventEmitter {
     return `${base}${run ? `-r${run.id}` : ''}${suffix ? `-${suffix}` : ''}`.replace(/[^\w.-]/g, '_');
   }
 
-  baseEnv(item: Item | null, sessionId: string, agent: boolean, opts: { push?: boolean; keep?: string[] } = {}): Record<string, string> {
+  baseEnv(item: Item | null, sessionId: string, agent: boolean, opts: { push?: boolean; secrets?: boolean; keep?: string[] } = {}): Record<string, string> {
     const wf = this.global();
-    const env = agent ? filterEnv(process.env, wf.security.env_deny) : (Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>);
+    const env = agent && !opts.secrets ? filterEnv(process.env, wf.security.env_deny) : (Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined)) as Record<string, string>);
     // SAF-5: names this actor keeps even though env_deny matches them
     for (const k of opts.keep ?? []) if (process.env[k] !== undefined) env[k] = process.env[k] as string;
     if (agent) dropParentClaudeEnv(env);
     return {
       ...env,
       ...(opts.push ? {} : noPushEnv(this.runDir)),
-      TC_HOME: this.home,
-      TC_URL: this.url(),
-      TC_TOKEN: this.token,
-      TC_SESSION: sessionId,
-      TC_MODE: this.mode,
-      TC_TIME_SCALE: String(this.clock.scale),
+      TCB_HOME: this.home,
+      TCB_URL: this.url(),
+      TCB_TOKEN: this.token,
+      TCB_SESSION: sessionId,
+      TCB_MODE: this.mode,
+      TCB_TIME_SCALE: String(this.clock.scale),
       ...(item
         ? {
-            TC_ITEM: `WI-${item.id}`,
-            TC_ITEM_KEY: item.key ?? '',
-            TC_STAGE: item.stage,
-            TC_WORKSPACE: item.workspace ?? '',
-            TC_BRANCH: item.branch ?? '',
-            TC_BASE_BRANCH: item.base_branch,
-            TC_REPO: item.repo ?? '',
-            TC_ITEM_FIELDS: JSON.stringify({ ...item.fields, labels: item.labels, title: item.title, key: item.key, autonomy: item.autonomy, route: item.route }),
-            TC_CARRIED: JSON.stringify(item.carried),
+            TCB_ITEM: `WI-${item.id}`,
+            TCB_ITEM_KEY: item.key ?? '',
+            TCB_STAGE: item.stage,
+            TCB_WORKSPACE: item.workspace ?? '',
+            TCB_BRANCH: item.branch ?? '',
+            TCB_BASE_BRANCH: item.base_branch,
+            TCB_REPO: item.repo ?? '',
+            TCB_ITEM_FIELDS: JSON.stringify({ ...item.fields, labels: item.labels, title: item.title, key: item.key, autonomy: item.autonomy, route: item.route }),
+            TCB_CARRIED: JSON.stringify(item.carried),
           }
         : {}),
     };
@@ -671,7 +779,7 @@ export class Engine extends EventEmitter {
 
   spawnSession(row: Omit<SessionRow, 'started_at' | 'ended_at' | 'last_output_at' | 'last_input_at' | 'exit_code' | 'log'>, argv: string[], cwd: string, env: Record<string, string>, append = false) {
     if (this.stopping) throw new Aborted();
-    // SAF-4: Claude Code starts without its folder-trust prompt in folders tc created
+    // SAF-4: Claude Code starts without its folder-trust prompt in folders tcb created
     if (row.adapter === 'claude' && this.global().security.pretrust_workspaces && ownedByWf(this.home, cwd)) {
       try {
         trustFolder(cwd);
@@ -695,14 +803,14 @@ export class Engine extends EventEmitter {
 
   expand(s: string, item: Item | null): string {
     const vars: Record<string, string> = {
-      TC_HOME: this.home,
-      TC_ITEM: item ? `WI-${item.id}` : '',
-      TC_WORKSPACE: item?.workspace ?? '',
-      TC_STAGE: item?.stage ?? '',
-      TC_BRANCH: item?.branch ?? '',
-      TC_MODE: this.mode,
+      TCB_HOME: this.home,
+      TCB_ITEM: item ? `WI-${item.id}` : '',
+      TCB_WORKSPACE: item?.workspace ?? '',
+      TCB_STAGE: item?.stage ?? '',
+      TCB_BRANCH: item?.branch ?? '',
+      TCB_MODE: this.mode,
     };
-    return s.replace(/\$\{(TC_\w+)\}/g, (m, k: string) => vars[k] ?? m);
+    return s.replace(/\$\{(TCB_\w+)\}/g, (m, k: string) => vars[k] ?? m);
   }
 
   argvOf(cmd: string[] | string, item: Item | null, extra: string[] = []): string[] {
@@ -753,7 +861,7 @@ export class Engine extends EventEmitter {
     const outFile = join(this.runDir, 'outputs', `${run.id}${sub ? `-${sub}` : ''}.json`);
     mkdirSync(join(this.runDir, 'outputs'), { recursive: true });
     rmSync(outFile, { force: true });
-    const env = { ...this.baseEnv(item, '', false, { push: actor.push }), ...actor.env, TC_STEP: step.id, TC_OUTPUT: outFile, TC_INPUTS: JSON.stringify(this.inputs(item, step)) };
+    const env = { ...this.baseEnv(item, '', false, { push: actor.push, secrets: true }), ...actor.env, TCB_STEP: step.id, TCB_OUTPUT: outFile, TCB_INPUTS: JSON.stringify(this.inputs(item, step)) };
     const r = await this.runCommand(
       item,
       'script',
@@ -770,7 +878,7 @@ export class Engine extends EventEmitter {
       try {
         outputs = JSON.parse(readFileSync(outFile, 'utf8')) as Record<string, unknown>;
       } catch (e) {
-        return { ok: false, error: `bad $TC_OUTPUT JSON: ${(e as Error).message}` };
+        return { ok: false, error: `bad $TCB_OUTPUT JSON: ${(e as Error).message}` };
       }
     }
     const outcome = typeof outputs.outcome === 'string' ? outputs.outcome : undefined;
@@ -788,17 +896,35 @@ export class Engine extends EventEmitter {
 
   // ------------------------------------------------------------ agents (AGT-2, ENG-5)
 
+  /** A step output's schema; the interview's is made from the item's missing needs (ENG-16). */
+  outputSchema(path: string, item: Item): Record<string, unknown> {
+    if (path !== INTERVIEW_STAGE) return this.schema(path);
+    const missing = this.missingNeeds(item);
+    return {
+      type: 'object',
+      properties: Object.fromEntries(Object.entries(missing).map(([k, what]) => [k, { type: 'string', minLength: 1, description: what }])),
+      required: Object.keys(missing),
+    };
+  }
+
   schema(path: string): Record<string, unknown> {
     return JSON.parse(readFileSync(resolve(this.home, path), 'utf8')) as Record<string, unknown>;
   }
 
   private validators = new Map<string, ReturnType<InstanceType<typeof Ajv>['compile']>>();
 
-  validateOutputs(step: StepDef, outputs: Record<string, unknown>): string[] {
+  validateOutputs(step: StepDef, outputs: Record<string, unknown>, item?: Item): string[] {
     const errs: string[] = [];
     for (const [name, path] of Object.entries(step.output)) {
       if (!(name in outputs)) {
         errs.push(`missing output '${name}'`);
+        continue;
+      }
+      if (path === INTERVIEW_STAGE && item) {
+        const got = outputs[name];
+        const obj = got && typeof got === 'object' && !Array.isArray(got) ? (got as Record<string, unknown>) : {};
+        const still = Object.keys(this.missingNeeds(item)).filter((k) => typeof obj[k] !== 'string' || !(obj[k] as string).trim());
+        if (still.length) errs.push(`${name}: still missing ${still.join(', ')}; ask the person for them`);
         continue;
       }
       try {
@@ -820,27 +946,56 @@ export class Engine extends EventEmitter {
     return this.overrides[actorId] ?? this.overrides['*'] ?? src?.actor_overrides[actorId] ?? src?.actor_overrides['*'] ?? adapter;
   }
 
+  /** ENG-16: what the interview agent is told. */
+  interviewPrompt(item: Item): string {
+    const wf = this.flow(item.version_id);
+    const missing = this.missingNeeds(item);
+    const own = wf.interview?.prompt ? renderTemplate(readFileSync(resolve(this.home, wf.interview.prompt), 'utf8'), exprEnv(this.store, wf, item, this.mode)) : '';
+    const stages = this.routeNeeds(item).map((s) => `- ${s.title}${Object.keys(s.needs).length ? `: needs ${Object.entries(s.needs).map(([k, w]) => `${k} (${w})`).join(', ')}` : ''}`);
+    const repos = Object.keys(wf.repos);
+    return [
+      `You are tcb's interview for ${item.name}: "${item.title}". Before work starts, the flow needs details this ticket does not have yet.`,
+      '',
+      `Ticket fields: ${JSON.stringify({ key: item.key, source: item.source, labels: item.labels, repo: item.repo, base_branch: item.base_branch, ...item.fields })}`,
+      '',
+      'The stages this item will go through:',
+      ...stages,
+      '',
+      'Missing:',
+      ...Object.entries(missing).map(([k, w]) => `- ${k}: ${w}`),
+      ...(missing.repo !== undefined
+        ? ['', `For repo, give a repository name from the flow${repos.length ? ` (${repos.join(', ')})` : ''}, a remote like github:owner/name, or a local folder.`]
+        : []),
+      '',
+      'Ask the person in this terminal for each missing value, one short question at a time, and suggest an answer when the ticket hints at one.',
+      'Do not change any files. When you have every value, call tcb_submit with outputs { fields: { <name>: <value> } }.',
+      ...(own.trim() ? ['', own.trim()] : []),
+    ].join('\n');
+  }
+
   agentPrompt(item: Item, stage: StageDef, step: StepDef): string {
     const wf = this.flow(item.version_id);
     const env = exprEnv(this.store, wf, item, this.mode);
-    const body = step.prompt ? renderTemplate(readFileSync(resolve(this.home, step.prompt), 'utf8'), env) : '';
+    const body = stage.id === INTERVIEW_STAGE ? this.interviewPrompt(item) : step.prompt ? renderTemplate(readFileSync(resolve(this.home, step.prompt), 'utf8'), env) : '';
     const outs = Object.keys(step.output);
     return [
       body.trim(),
       '',
-      `--- tc ---`,
+      `--- tcb ---`,
       `Item ${item.name} (WI-${item.id}), stage ${stage.id}, step ${step.id}. Workspace: ${item.workspace ?? '(none)'}.`,
-      `Read the full context with the tc_context tool. When finished, call tc_submit` +
+      `Read the full context with the tcb_context tool. When finished, call tcb_submit` +
         (outs.length ? ` with outputs ${outs.join(', ')}` : '') +
         (step.outcomes ? ` and an outcome (${step.outcomes.join(' | ')})` : '') +
-        '. Never push, fetch or call remote services.',
+        `. ${reachNote(step.actor ? wf.actors[step.actor] : undefined)}`,
     ].join('\n');
   }
 
   private async runAgent(item: Item, stage: StageDef, step: StepDef, run: StepRun, actorId: string, signal: AbortSignal, resuming: boolean, sub?: string): Promise<StepResult> {
     const wf = this.flow(item.version_id);
     const g = this.global();
-    const actor = effectiveActor(wf.actors[actorId] as AgentActor, item.autonomy);
+    const eff = effectiveActor(wf.actors[actorId] as AgentActor, item.autonomy);
+    // ENG-16: the interview never edits files
+    const actor: AgentActor = stage.id === INTERVIEW_STAGE ? { ...eff, permissions: 'read_only' } : eff;
     const adapter = this.adapterFor(item, actorId, actor.adapter);
     const release = await this.admission.acquire(signal, () => {
       this.store.patchStepRun(run.id, { status: 'queued' });
@@ -861,12 +1016,14 @@ export class Engine extends EventEmitter {
         level: item.autonomy,
         prompt: this.agentPrompt(item, stage, step),
         resume: resumeId,
+        continuing: !resuming && !!resumeId,
         home: this.home,
-        env: { ...this.baseEnv(item, sid, true, { push: actor.push, keep: actor.keep_env }), TC_STEP: step.id },
+        env: { ...this.baseEnv(item, sid, true, { push: actor.push, secrets: actor.secrets, keep: actor.keep_env }), TCB_STEP: step.id },
         disallowed: g.security.agent_disallowed_commands,
         mockFile: actor.mock,
         role: 'step',
         push: actor.push,
+        network: actor.network,
       });
       this.store.patchStepRun(run.id, { session_id: sid, agent_session: launch.agentSession });
       let finish!: (r: StepResult) => void;
@@ -878,7 +1035,7 @@ export class Engine extends EventEmitter {
       this.submitters.set(sid, (payload) => {
         if (submitted) return { ok: false, message: 'already submitted' };
         const outputs = payload.outputs ?? {};
-        const errs = this.validateOutputs(step, outputs);
+        const errs = this.validateOutputs(step, outputs, this.mustItem(item.id));
         if (payload.outcome && step.outcomes && !step.outcomes.includes(payload.outcome) && payload.outcome !== 'pass')
           errs.push(`outcome '${payload.outcome}' is not one of ${step.outcomes.join(', ')}`);
         const cur = this.store.stepRun(run.id) as StepRun;
@@ -890,7 +1047,7 @@ export class Engine extends EventEmitter {
             finish({ ok: false, error: `invalid outputs after ${g.defaults.output_nudges} nudges: ${errs.join('; ')}` });
             return { ok: false, message: `invalid outputs; the step failed: ${errs.join('; ')}` };
           }
-          return { ok: false, message: `invalid outputs, fix them and call tc_submit again: ${errs.join('; ')}` };
+          return { ok: false, message: `invalid outputs, fix them and call tcb_submit again: ${errs.join('; ')}` };
         }
         if (step.session?.talk === 'required' && !this.store.session(sid)?.last_input_at)
           return { ok: false, message: 'a person must talk to you before you can finish: ask them and wait for their answer' };
@@ -925,7 +1082,7 @@ export class Engine extends EventEmitter {
           state: 'running',
           agent_session: launch.agentSession,
           interactive: 1,
-          flags: { permissions: actor.permissions, push: actor.push, talk: step.session?.talk ?? null, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) },
+          flags: { permissions: actor.permissions, push: actor.push, network: actor.network, talk: step.session?.talk ?? null, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) },
         },
         launch.argv,
         item.workspace ?? this.home,
@@ -1106,6 +1263,12 @@ export class Engine extends EventEmitter {
           this.store.patchItem(item.id, { standing_orders: orders }, this.now());
           this.decide(d.id, so.choice, 'standing order');
         }
+        // ENG-17: an answer the person asked tcb to remember, for every item (never when escalated)
+        const kept = this.store.rememberedAnswers()[stage.id];
+        if (kept && !forcedOpen && this.store.decision(d.id)?.status === 'open' && cond.choices.includes(kept.choice) && (kept.if === 'always' || allVerdictsPass)) {
+          this.event(item.id, 'remembered_answer', { stage: stage.id, choice: kept.choice });
+          this.decide(d.id, kept.choice, 'remembered answer');
+        }
         // WF-16: the item's autonomy level may pass this approval on its own (never when escalated)
         const passes = this.flow(item.version_id).autonomy.defs[item.autonomy]?.passes ?? [];
         if (d.status === 'open' && this.store.decision(d.id)?.status === 'open' && !forcedOpen && (passes === '*' || passes.includes(cond.id) || passes.includes(stage.id))) {
@@ -1155,6 +1318,8 @@ export class Engine extends EventEmitter {
   progress(item: Item): { phase: string; state: 'done' | 'current' | 'todo'; gate: boolean }[] {
     const wf = this.flow(item.version_id);
     const line = this.line(item).map((s) => wf.stages[s]).filter((s) => s.progress === 'show');
+    // ENG-16: an interviewed item shows the interview as its first phase
+    if (wf.stages[INTERVIEW_STAGE] && (item.stage === INTERVIEW_STAGE || this.store.visits(item.id, INTERVIEW_STAGE) > 0)) line.unshift(wf.stages[INTERVIEW_STAGE]);
     const phases: { phase: string; stages: StageDef[] }[] = [];
     for (const s of line) {
       const last = phases.at(-1);
@@ -1171,8 +1336,19 @@ export class Engine extends EventEmitter {
   }
 
   diffOf(item: Item, attempt: boolean, stat: boolean): string {
-    if (!item.workspace || !item.branch) return '';
-    const base = attempt ? (item.stage_base ?? mergeBase(item.workspace, item.base_branch)) : mergeBase(item.workspace, item.base_branch);
+    if (!item.branch) return '';
+    const ref = baseRef(item.repo, item.base_branch, this.runDir);
+    if (!item.workspace) {
+      // REPO-4: the worktree is gone; read the branch from the cache
+      if (!item.repo || !isCached(item.repo, this.runDir)) return '';
+      try {
+        const mb = git(item.repo, ['merge-base', ref, item.branch]);
+        return git(item.repo, ['diff', ...(stat ? ['--stat'] : []), mb, item.branch]);
+      } catch {
+        return '';
+      }
+    }
+    const base = attempt ? (item.stage_base ?? mergeBase(item.workspace, ref)) : mergeBase(item.workspace, ref);
     return diff(item.workspace, base, stat);
   }
 
@@ -1193,6 +1369,15 @@ export class Engine extends EventEmitter {
   }
 
   itemView = itemView;
+}
+
+/** One line telling an agent what it may reach (SAF-5, SAF-6). */
+export function reachNote(actor: ActorDef | undefined): string {
+  const a = actor && actor.kind !== 'human' ? actor : undefined;
+  if (a?.push && a.network) return 'You may push and use the network.';
+  if (a?.push) return 'You may push your branch and use gh; do not call other remote services.';
+  if (a?.network) return 'You may use the network, but never push.';
+  return 'Never push, fetch or call remote services.';
 }
 
 export function lastLines(s: string, n = 3): string {

@@ -14,7 +14,7 @@ import { boot, until } from '../helpers.ts';
 const EXAMPLE = resolve('examples/delivery');
 
 test('e2e: every delivery fixture reaches its end with mock agents', { timeout: 180_000 }, async () => {
-  const home = join(mkdtempSync(join(tmpdir(), 'tc-e2e-')), 'delivery');
+  const home = join(mkdtempSync(join(tmpdir(), 'tcb-e2e-')), 'delivery');
   cpSync(EXAMPLE, home, { recursive: true, filter: (s) => !/\/(run|demo-repo)(\/|$)/.test(s.slice(EXAMPLE.length)) });
   execFileSync(process.execPath, [join(home, 'tools', 'make-demo-repo.mjs')], { stdio: 'ignore' });
   const b = await boot(home, { scale: 2000 });

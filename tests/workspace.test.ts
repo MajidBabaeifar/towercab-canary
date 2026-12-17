@@ -19,7 +19,7 @@ stages: [{ id: a, steps: [{ id: x, actor: hold }] }]
   const b = await boot(home);
   try {
     const it = b.e.create({ title: 'Orders Paging!', repo: 'repo' });
-    assert.equal(it.branch, `tc/${it.id}-orders-paging`);
+    assert.equal(it.branch, `tcb/${it.id}-orders-paging`);
     assert.equal(git(it.workspace as string, ['branch', '--show-current']), it.branch);
     assert.equal(it.workspace, join(home, 'run', 'ws', `WI-${it.id}`));
   } finally {
@@ -28,9 +28,9 @@ stages: [{ id: a, steps: [{ id: x, actor: hold }] }]
 });
 
 test('workspace: diff per item and per attempt', () => {
-  const root = mkdtempSync(join(tmpdir(), 'tc-ws-'));
+  const root = mkdtempSync(join(tmpdir(), 'tcb-ws-'));
   const repo = gitRepo(join(root, 'repo'));
-  const ws = createWorkspace({ kind: 'worktree', repo, baseBranch: 'main', branch: 'tc/1-x', dir: join(root, 'ws') });
+  const ws = createWorkspace({ kind: 'worktree', repo, baseBranch: 'main', branch: 'tcb/1-x', dir: join(root, 'ws') });
   writeFileSync(join(ws.dir, 'a.txt'), 'one\n');
   const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: ws.dir, stdio: 'ignore' });
   g('add', '.');
@@ -47,7 +47,7 @@ test('workspace: diff per item and per attempt', () => {
 });
 
 test('workspace: push is blocked', () => {
-  const root = mkdtempSync(join(tmpdir(), 'tc-push-'));
+  const root = mkdtempSync(join(tmpdir(), 'tcb-push-'));
   const remote = join(root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   const repo = gitRepo(join(root, 'repo'));

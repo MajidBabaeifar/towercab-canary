@@ -1,7 +1,7 @@
-// The tc command (CLI-1..CLI-4). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
+// The tcb command (CLI-1..CLI-4). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
 
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { WebSocket } from 'ws';
 import { formatDiagnostic, loadWorkflowFile } from '../config/load.ts';
@@ -55,7 +55,7 @@ export function parseArgs(argv: string[]): Args {
   return out;
 }
 
-const HELP = `tc [--home dir] [--json] <command>
+const HELP = `tcb [--home dir] [--json] <command>
 
   serve [--port 7420] [--open] [--time-scale f] [--adapter-override a=mock] [--workflow f]
   start [serve options] | stop                            (the server in the background)
@@ -77,7 +77,7 @@ const HELP = `tc [--home dir] [--json] <command>
   guide | skill install [--dir ~/.claude/skills]           (how a Claude session drives wf)
 `;
 
-/** The serve options of a start/app command line, passed on to `tc serve`. */
+/** The serve options of a start/app command line, passed on to `tcb serve`. */
 function serveArgs(argv: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -89,7 +89,7 @@ function serveArgs(argv: string[]): string[] {
 }
 
 function homeOf(a: Args): string {
-  return resolve(String(a.flags.home ?? process.env.TC_HOME ?? '.'));
+  return resolve(String(a.flags.home ?? process.env.TCB_HOME ?? '.'));
 }
 
 // ------------------------------------------------------------ client
@@ -97,7 +97,7 @@ function homeOf(a: Args): string {
 function conn(home: string): { base: string; token: string } {
   const sj = join(home, 'run', 'server.json');
   const tf = join(home, 'run', 'server.token');
-  if (!existsSync(sj) || !existsSync(tf)) throw new NoServer(`no tc server is running for ${home}`);
+  if (!existsSync(sj) || !existsSync(tf)) throw new NoServer(`no tcb server is running for ${home}`);
   const { port } = JSON.parse(readFileSync(sj, 'utf8')) as { port: number };
   return { base: `http://127.0.0.1:${port}`, token: readFileSync(tf, 'utf8').trim() };
 }
@@ -112,7 +112,7 @@ async function api(home: string, method: string, path: string, body?: unknown): 
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
-    throw new NoServer(`no tc server answers at ${c.base}`);
+    throw new NoServer(`no tcb server answers at ${c.base}`);
   }
   const data = (await r.json().catch(() => ({}))) as { error?: string };
   if (!r.ok) throw new ServerError(data.error ?? `HTTP ${r.status}`);
@@ -166,7 +166,7 @@ async function attach(home: string, session: string, ro: boolean) {
   const ws = new WebSocket(`${c.base.replace('http', 'ws')}/ws?token=${c.token}`, { headers: { origin: c.base } });
   await new Promise<void>((res, rej) => {
     ws.once('open', () => res());
-    ws.once('error', () => rej(new NoServer(`no tc server answers at ${c.base}`)));
+    ws.once('error', () => rej(new NoServer(`no tcb server answers at ${c.base}`)));
   });
   ws.send(JSON.stringify({ t: 'attach', session, ro }));
   const stdin = process.stdin;
@@ -176,7 +176,7 @@ async function attach(home: string, session: string, ro: boolean) {
       const m = JSON.parse(String(raw)) as { t: string; data?: string; error?: string };
       if (m.t === 'replay' || m.t === 'data') process.stdout.write(m.data ?? '');
       else if (m.t === 'error') {
-        process.stderr.write(`tc: ${m.error}\n`);
+        process.stderr.write(`tcb: ${m.error}\n`);
         res();
       }
     });
@@ -193,7 +193,7 @@ async function attach(home: string, session: string, ro: boolean) {
   if (stdin.isTTY) stdin.setRawMode(false);
   stdin.pause();
   ws.close();
-  process.stdout.write('\r\n[tc] detached\r\n');
+  process.stdout.write('\r\n[tcb] detached\r\n');
 }
 
 // ------------------------------------------------------------ serve
@@ -207,11 +207,11 @@ async function serve(a: Args, home: string) {
   }
   const scale = Number(a.flags['time-scale'] ?? 1);
   if (!(scale > 0)) throw new Usage('--time-scale must be a positive number');
-  const store = new Store(join(home, 'run', 'tc.db'));
+  const store = new Store(join(home, 'run', 'tcb.db'));
   const e = new Engine({ home, store, clock: new Clock(scale), sessions: new Sessions(), workflowFile: a.flags.workflow as string | undefined, adapterOverride: overrides });
   const r = e.reload();
   for (const d of r.diagnostics) console.error(formatDiagnostic(d));
-  if (!r.ok && !store.latestVersion()) console.error('tc: the workflow is invalid; serving with a red banner until it is fixed (tc reload)');
+  if (!r.ok && !store.latestVersion()) console.error('tcb: the workflow is invalid; serving with a red banner until it is fixed (tcb reload)');
   else if (!r.ok) {
     const last = store.latestVersion();
     if (last) {
@@ -243,11 +243,11 @@ async function serve(a: Args, home: string) {
 // ------------------------------------------------------------ mcp (AGT-7)
 
 async function mcp() {
-  const url = process.env.TC_URL ?? '';
-  const token = process.env.TC_TOKEN ?? '';
-  const session = process.env.TC_SESSION ?? '';
+  const url = process.env.TCB_URL ?? '';
+  const token = process.env.TCB_TOKEN ?? '';
+  const session = process.env.TCB_SESSION ?? '';
   const call = async (path: string, method: string, body?: unknown) => {
-    const r = await fetch(`${url}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'x-tc-session': session, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const r = await fetch(`${url}${path}`, { method, headers: { authorization: `Bearer ${token}`, 'x-tcb-session': session, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     return r.json() as Promise<unknown>;
   };
   let buf = '';
@@ -263,7 +263,7 @@ async function mcp() {
       if (!line) continue;
       const msg = JSON.parse(line) as { id?: unknown; method: string; params?: Record<string, unknown> };
       if (msg.id === undefined) continue;
-      if (msg.method === 'initialize') reply(msg.id, { protocolVersion: (msg.params?.protocolVersion as string) ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'tc', version: '0.1.0' } });
+      if (msg.method === 'initialize') reply(msg.id, { protocolVersion: (msg.params?.protocolVersion as string) ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'tcb', version: '0.1.0' } });
       else if (msg.method === 'tools/list') {
         const tools = (await call('/api/agent/tools', 'GET')) as { name: string; description: string; properties: object; required?: string[] }[];
         reply(msg.id, { tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: 'object', properties: t.properties, required: t.required ?? [] } })) });
@@ -282,16 +282,16 @@ async function hookPretool() {
   let input = '';
   for await (const c of process.stdin) input += c;
   const ev = JSON.parse(input || '{}') as { tool_name?: string; tool_input?: { command?: string } };
-  const url = process.env.TC_URL;
+  const url = process.env.TCB_URL;
   if (!url) return;
-  const r = await fetch(`${url}/api/agent/tc_can_edit`, {
+  const r = await fetch(`${url}/api/agent/tcb_can_edit`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${process.env.TC_TOKEN}`, 'x-tc-session': process.env.TC_SESSION ?? '', 'content-type': 'application/json' },
+    headers: { authorization: `Bearer ${process.env.TCB_TOKEN}`, 'x-tcb-session': process.env.TCB_SESSION ?? '', 'content-type': 'application/json' },
     body: JSON.stringify({ tool: ev.tool_name, command: ev.tool_input?.command }),
   }).catch(() => null);
   const res = (await r?.json().catch(() => null)) as { allow?: boolean; reason?: string } | null;
   if (res && res.allow === false) {
-    process.stderr.write(`${res.reason ?? 'tc: not allowed'}\n`);
+    process.stderr.write(`${res.reason ?? 'tcb: not allowed'}\n`);
     process.exit(2);
   }
 }
@@ -368,7 +368,7 @@ export async function main(argv: string[]): Promise<number> {
     case 'skill': {
       if (rest[0] !== 'install') throw new Usage('skill install [--dir ~/.claude/skills]');
       const file = installSkill(a.flags.dir ? resolve(String(a.flags.dir)) : undefined);
-      print(a, { file }, () => `wrote ${file}; any Claude Code session on this machine can now use the tc skill`);
+      print(a, { file }, () => `wrote ${file}; any Claude Code session on this machine can now use the tcb skill`);
       return 0;
     }
     case 'reload': {
@@ -498,8 +498,9 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-const entry = process.argv[1] ? resolve(process.argv[1]) : '';
-const isMain = entry === resolve(new URL(import.meta.url).pathname) || entry.endsWith('/cli/tc.ts');
+// Real path, so a linked bin (npm link) still counts as the entry.
+const entry = process.argv[1] && existsSync(process.argv[1]) ? realpathSync(process.argv[1]) : '';
+const isMain = entry === resolve(new URL(import.meta.url).pathname) || entry.endsWith('/cli/tcb.ts');
 if (isMain) {
   main(process.argv.slice(2)).then(
     (code) => {
@@ -507,7 +508,7 @@ if (isMain) {
     },
     (err: unknown) => {
       const e = err as Error;
-      process.stderr.write(`tc: ${e.message}\n`);
+      process.stderr.write(`tcb: ${e.message}\n`);
       process.exit(e instanceof Usage ? 2 : e instanceof NoServer ? 3 : e instanceof TimedOut ? 4 : 1);
     },
   );

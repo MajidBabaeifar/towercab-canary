@@ -32,6 +32,10 @@ export interface AgentActor {
   env: Record<string, string>;
   /** SAF-5: may push and use gh */
   push: boolean;
+  /** SAF-6: may use remote tools and the network */
+  network: boolean;
+  /** SAF-6: sees every environment variable (env_deny not applied) */
+  secrets: boolean;
   /** names env_deny would remove but this actor keeps (e.g. GH_TOKEN) */
   keep_env: string[];
 }
@@ -44,6 +48,8 @@ export interface ScriptActor {
   writes?: string[];
   env: Record<string, string>;
   push: boolean;
+  network: boolean;
+  secrets: boolean;
 }
 export interface HumanActor {
   id: string;
@@ -130,6 +136,8 @@ export interface StageDef {
   on: Record<string, Edge>;
   max_visits: number | 'unbounded';
   on_exhausted?: Edge;
+  /** ENG-16: what the stage needs from an item: field → what it is */
+  needs: Record<string, string>;
 }
 
 export interface RouteDef {
@@ -191,12 +199,52 @@ export interface Workflow {
     raise_after_start: 'allow' | 'refuse';
   };
   limits: { max_running_sessions: number; max_live_coordinators: number };
-  security: { unsafe_agent_args: 'refuse' | 'allow'; env_deny: string[]; agent_disallowed_commands: string[]; pretrust_workspaces: boolean };
+  security: {
+    unsafe_agent_args: 'refuse' | 'allow';
+    env_deny: string[];
+    agent_disallowed_commands: string[];
+    pretrust_workspaces: boolean;
+    /** SAF-6: what every actor may reach unless it says otherwise */
+    agent_access: Access;
+  };
   defaults: Defaults;
   workflows: RouteDef[];
   coordinator?: AgentHostDef;
   naming?: NamingDef;
   stages: Record<string, StageDef>;
+  /** REPO-1: named repositories */
+  repos: Record<string, RepoDef>;
+  /** REPO-2: git hosts beyond the built-in github */
+  hosts: Record<string, HostDef>;
+  /** ENG-16: set when any stage has needs */
+  interview?: InterviewDef;
+}
+
+export interface RepoDef {
+  id: string;
+  /** `<host>:<owner>/<name>` */
+  remote?: string;
+  path?: string;
+  base_branch?: string;
+}
+
+export interface HostDef {
+  id: string;
+  kind: 'github';
+  url: string;
+}
+
+export interface InterviewDef {
+  actor: string;
+  prompt?: string;
+  max_visits: number;
+}
+
+/** SAF-5, SAF-6: what an actor's sessions may reach. */
+export interface Access {
+  push: boolean;
+  network: boolean;
+  secrets: boolean;
 }
 
 export interface LevelDef {

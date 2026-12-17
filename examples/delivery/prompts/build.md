@@ -1,5 +1,5 @@
 Build {{item.title}} ({{item.key}}) in the workspace, following the spec and plan if there are any.
-Do not commit or push; tc shows the diff to the owner.
+Do not commit or push; tcb shows the diff to the owner.
 
 Feedback to address, if any:
 - review: {{carried.review}}

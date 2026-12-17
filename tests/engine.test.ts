@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { Admission } from '../src/engine/engine.ts';
 import { runOp } from '../src/engine/ops.ts';
-import { boot, stagesOf, tmpHome, until, wf } from './helpers.ts';
+import { boot, gitRepo, stagesOf, tmpHome, until, wf } from './helpers.ts';
 
 const ACTORS = `actors:
   agent: { adapter: mock }
@@ -37,7 +37,7 @@ test('engine: second open item for a source ref is refused', async () => {
 
 test('engine: steps run in order then the gate', async () => {
   const home = tmpHome(
-    wf(`${ACTORS}  s1: { run: "echo one >> $TC_HOME/order" }\n  s2: { run: "echo two >> $TC_HOME/order" }\nstages:\n  - id: a\n    steps: [{ id: x, actor: s1 }, { id: y, actor: s2 }]\n    gate: [{ check: "grep -q two $TC_HOME/order && echo gate >> $TC_HOME/order" }]\n`),
+    wf(`${ACTORS}  s1: { run: "echo one >> $TCB_HOME/order" }\n  s2: { run: "echo two >> $TCB_HOME/order" }\nstages:\n  - id: a\n    steps: [{ id: x, actor: s1 }, { id: y, actor: s2 }]\n    gate: [{ check: "grep -q two $TCB_HOME/order && echo gate >> $TCB_HOME/order" }]\n`),
   );
   const b = await boot(home);
   try {
@@ -85,7 +85,7 @@ test('engine: allow_failure continues', async () => {
 });
 
 test('engine: unhandled outcome blocks with a reason', async () => {
-  const b = await boot(tmpHome(wf(`${ACTORS}  s: { run: "echo '{\\"outcome\\":\\"weird\\"}' > $TC_OUTPUT" }\nstages: [{ id: a, steps: [{ id: x, actor: s, outcomes: [pass, weird] }] }]\n`)));
+  const b = await boot(tmpHome(wf(`${ACTORS}  s: { run: "echo '{\\"outcome\\":\\"weird\\"}' > $TCB_OUTPUT" }\nstages: [{ id: a, steps: [{ id: x, actor: s, outcomes: [pass, weird] }] }]\n`)));
   try {
     const it = b.e.create({ title: 'odd' });
     await until(() => b.e.mustItem(it.id).status === 'blocked');
@@ -353,7 +353,7 @@ test('engine: cancel stops the item', async () => {
 });
 
 test('engine: wait polls until an outcome', async () => {
-  const home = tmpHome(wf(`${ACTORS}stages:\n  - id: a\n    steps: [{ id: w, wait: { until: "cat $TC_HOME/flag 2>/dev/null || echo not-yet", every: PT10S, outcomes: [go, stop] } }]\n    on: { go: done, stop: dropped }\n`));
+  const home = tmpHome(wf(`${ACTORS}stages:\n  - id: a\n    steps: [{ id: w, wait: { until: "cat $TCB_HOME/flag 2>/dev/null || echo not-yet", every: PT10S, outcomes: [go, stop] } }]\n    on: { go: done, stop: dropped }\n`));
   const b = await boot(home);
   try {
     const it = b.e.create({ title: 'wait' });
@@ -401,7 +401,7 @@ test('engine: item keeps its pinned flow after reload', async () => {
 test('engine: restart reruns idempotent scripts and blocks unsafe ones', async () => {
   const home = tmpHome(
     wf(
-      `${ACTORS}  idem: { run: "echo run >> $TC_HOME/idem; sleep 0.4", idempotent: true }\n  unsafe: { run: "echo run >> $TC_HOME/unsafe; sleep 30" }\nworkflows:\n  - { id: i, when: "'idem' in item.labels", stages: [a] }\n  - { id: u, stages: [b] }\nstages:\n  - { id: a, steps: [{ id: x, actor: idem }] }\n  - { id: b, steps: [{ id: x, actor: unsafe }] }\n`,
+      `${ACTORS}  idem: { run: "echo run >> $TCB_HOME/idem; sleep 0.4", idempotent: true }\n  unsafe: { run: "echo run >> $TCB_HOME/unsafe; sleep 30" }\nworkflows:\n  - { id: i, when: "'idem' in item.labels", stages: [a] }\n  - { id: u, stages: [b] }\nstages:\n  - { id: a, steps: [{ id: x, actor: idem }] }\n  - { id: b, steps: [{ id: x, actor: unsafe }] }\n`,
     ),
   );
   let b = await boot(home);
@@ -423,6 +423,39 @@ test('engine: restart reruns idempotent scripts and blocks unsafe ones', async (
     await until(() => b.e.mustItem(i2.id).status === 'blocked');
     assert.match(b.e.mustItem(i2.id).blocked_reason ?? '', /restart interrupted b.x/);
     assert.equal(readFileSync(join(home, 'unsafe'), 'utf8'), 'run\n');
+  } finally {
+    await b.close();
+  }
+});
+
+test('engine: a ticket missing a need is interviewed first', async () => {
+  const home = tmpHome(
+    wf(`actors:\n  agent: { adapter: mock }\n  hold: { run: "sleep 30" }\nstages:\n  - id: build\n    needs: { repo: the repository to change, acceptance: what done looks like }\n    steps: [{ id: x, actor: hold }]\n`).replace('workspace: none', 'workspace: worktree'),
+  );
+  gitRepo(join(home, 'repo'));
+  const b = await boot(home);
+  try {
+    const it = b.e.create({ title: 'thin ticket', fields: { mock: { interview: { outputs: { fields: { repo: 'repo', acceptance: 'paging works' } } } } } });
+    assert.equal(it.stage, '@interview');
+    assert.equal(it.workspace, null);
+    const ready = await until(() => {
+      const cur = b.e.mustItem(it.id);
+      return cur.stage === 'build' && cur.workspace ? cur : undefined;
+    }, 10_000, 'build with a workspace');
+    assert.equal(ready.repo, join(home, 'repo'));
+    assert.equal(ready.fields.acceptance, 'paging works');
+    assert.ok(b.store.events(it.id).some((e) => e.type === 'interviewed'));
+  } finally {
+    await b.close();
+  }
+});
+
+test('engine: a complete ticket skips the interview', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\n  hold: { run: "sleep 30" }\nstages:\n  - id: build\n    needs: { acceptance: what done looks like }\n    steps: [{ id: x, actor: hold }]\n`)));
+  try {
+    const it = b.e.create({ title: 'full ticket', fields: { acceptance: 'paging works' } });
+    assert.equal(it.stage, 'build');
+    assert.ok(!b.store.events(it.id).some((e) => e.type === 'interview'));
   } finally {
     await b.close();
   }

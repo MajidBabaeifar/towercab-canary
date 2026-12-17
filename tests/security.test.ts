@@ -33,12 +33,12 @@ test('security: claude sessions start in pre-trusted workspaces', async () => {
   const { join } = await import('node:path');
   const { ownedByWf, trustFolder } = await import('../src/claude-trust.ts');
   const { boot, until } = await import('./helpers.ts');
-  const cfgDir = mkdtempSync(join(tmpdir(), 'tc-claude-cfg-'));
+  const cfgDir = mkdtempSync(join(tmpdir(), 'tcb-claude-cfg-'));
   const file = join(cfgDir, '.claude.json');
   writeFileSync(file, JSON.stringify({ theme: 'dark', projects: { '/elsewhere': { hasTrustDialogAccepted: false, lastCost: 1 } } }));
   const prev = process.env.CLAUDE_CONFIG_DIR;
   process.env.CLAUDE_CONFIG_DIR = cfgDir;
-  // a stand-in for the claude CLI: `sh -c "sleep 30"` ignores the flags tc adds
+  // a stand-in for the claude CLI: `sh -c "sleep 30"` ignores the flags tcb adds
   const home = tmpHome(
     wf(`actors:
   agent: { adapter: claude, command: [sh, -c, "sleep 30"] }
@@ -74,16 +74,16 @@ test('security: agents do not inherit a parent Claude Code session', async () =>
   assert.deepEqual(Object.keys(outside).sort(), ['CLAUDE_CODE_MAX_OUTPUT_TOKENS', 'PATH']);
 });
 
-const claudeActor = (push: boolean): AgentActor => ({ id: 'a', kind: 'agent', adapter: 'claude', permissions: 'edit', args: [], per_level: {}, env: {}, push, keep_env: [] });
-const denyOf = (push: boolean): string[] => {
-  const l = buildLaunch({ actor: claudeActor(push), adapter: 'claude', level: 'a1', prompt: 'p', home: '/h', env: {}, disallowed: [], role: 'step', push });
+const claudeActor = (push: boolean, network = false): AgentActor => ({ id: 'a', kind: 'agent', adapter: 'claude', permissions: 'edit', args: [], per_level: {}, env: {}, push, network, secrets: false, keep_env: [] });
+const denyOf = (push: boolean, network = false): string[] => {
+  const l = buildLaunch({ actor: claudeActor(push, network), adapter: 'claude', level: 'a1', prompt: 'p', home: '/h', env: {}, disallowed: [], role: 'step', push, network });
   return JSON.parse(l.argv[l.argv.indexOf('--settings') + 1]).permissions.deny;
 };
-const sessionRow = (push: boolean) => ({ id: 's', item_id: 1, role: 'step', name: 'build', flags: { permissions: 'edit', push } }) as unknown as SessionRow;
+const sessionRow = (push: boolean, network = false) => ({ id: 's', item_id: 1, role: 'step', name: 'build', flags: { permissions: 'edit', push, network } }) as unknown as SessionRow;
 
 /** a repo with a bare remote; returns whether `git push` with this env reached it */
 function pushes(env: Record<string, string>): boolean {
-  const root = mkdtempSync(join(tmpdir(), 'tc-push-'));
+  const root = mkdtempSync(join(tmpdir(), 'tcb-push-'));
   const remote = join(root, 'remote.git');
   execFileSync('git', ['init', '-q', '--bare', remote]);
   const repo = gitRepo(join(root, 'repo'));
@@ -125,6 +125,46 @@ test('security: other actors still cannot push', async () => {
   } finally {
     if (prev === undefined) delete process.env.GH_TOKEN;
     else process.env.GH_TOKEN = prev;
+    await b.close();
+  }
+});
+
+test('security: a network actor can use remote tools', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\nstages: [{ id: a }]\n`)));
+  try {
+    const deny = denyOf(false, true);
+    assert.ok(!deny.includes('Bash(curl:*)') && !deny.includes('WebFetch') && !deny.includes('Bash(git clone:*)'));
+    assert.ok(deny.includes('Bash(git push:*)'), 'pushing still needs push');
+    assert.equal(b.hub.canEdit(sessionRow(false, true), { tool: 'Bash', command: 'curl -s https://example.invalid && git clone x && git fetch' }).allow, true);
+    assert.match(b.hub.canEdit(sessionRow(false, true), { tool: 'Bash', command: 'git push origin HEAD' }).reason ?? '', /push: true/);
+  } finally {
+    await b.close();
+  }
+});
+
+test('security: agent_access opens every actor', async () => {
+  const r = loadWorkflowText(
+    wf(`security: { agent_access: { push: true, network: true, secrets: true } }\nactors:\n  agent: { adapter: mock }\n  b: { adapter: mock, network: false }\n  s: { run: [echo] }\nstages: [{ id: a }]\n`),
+    tmpHome(''),
+  );
+  assert.deepEqual(r.diagnostics.filter((d) => d.severity === 'error'), []);
+  const a = r.workflow?.actors.agent as AgentActor;
+  const bb = r.workflow?.actors.b as AgentActor;
+  assert.deepEqual([a.push, a.network, a.secrets], [true, true, true]);
+  assert.deepEqual([bb.push, bb.network, bb.secrets], [true, false, true]);
+  assert.equal((r.workflow?.actors.s as { network: boolean }).network, true);
+});
+
+test('security: a secrets actor sees secret variables', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\nstages: [{ id: a }]\n`)));
+  const prev = process.env.MY_API_TOKEN;
+  process.env.MY_API_TOKEN = 'shh';
+  try {
+    assert.equal(b.e.baseEnv(null, 's', true).MY_API_TOKEN, undefined);
+    assert.equal(b.e.baseEnv(null, 's', true, { secrets: true }).MY_API_TOKEN, 'shh');
+  } finally {
+    if (prev === undefined) delete process.env.MY_API_TOKEN;
+    else process.env.MY_API_TOKEN = prev;
     await b.close();
   }
 });

@@ -23,7 +23,7 @@ Every agent and script runs in its own terminal that a person can attach to and 
 
 An adapter says how an agent CLI is started.
 
-- `claude`: Claude Code with tc's MCP tools (pre-allowed: `permissions.allow: [mcp__tc]`, since the
+- `claude`: Claude Code with tcb's MCP tools (pre-allowed: `permissions.allow: [mcp__tcb]`, since the
   tools enforce AGT-8 themselves) and `--permission-mode` from `permissions`
   (read_only → `default` with Edit, Write and NotebookEdit denied, edit → `acceptEdits`,
   auto → `bypassPermissions`). `shell`: any CLI from an
@@ -39,13 +39,16 @@ An adapter says how an agent CLI is started.
 
 Each item has one long-lived coordinator session that hears about important events.
 
-- Events in `inform` are written as plain sentences, one line per item (`[tc] WI-2 order export as
+- Events in `inform` are written as plain sentences, one line per item (`[tcb] WI-2 order export as
   CSV: G1 spec approval is open and waits for the owner (approve | rework | owner) · review_spec gave
   verdict pass`), never JSON. They are queued and typed in as one batch after `debounce`, once the coordinator
   has been quiet for 1.5 s, nobody typed in `person_quiet`, and the person has no unsent line in
   that terminal. At most `max_live_coordinators` are live (the stalest unviewed one hibernates to
   make room); a crashed one restarts, at most 3 times in 10 minutes.
-- Verified by: `coordinator: informs are debounced and sent when idle`
+- An active item that has no coordinator at all (creating it failed before the coordinator started)
+  gets one the next time the person acts on it (any `tcb op`, such as resume or rerun).
+- Verified by: `coordinator: informs are debounced and sent when idle`,
+  `coordinator: an item without one gets it when the person acts`
 
 ### AGT-4 · Hibernate and wake
 
@@ -66,17 +69,17 @@ A step agent's question goes to the coordinator first, and to the person only if
 
 The coordinator can start a few read-only helpers, and edits only when no builder is writing.
 
-- `tc_spawn` (or a message to an ended child) starts a read-only helper; at most 2 per item.
+- `tcb_spawn` (or a message to an ended child) starts a read-only helper; at most 2 per item.
   `edits: never` denies coordinator edits; `while_no_writer` allows them while no edit-permission
   step runs.
 - Verified by: `coordinator: at most two helpers`, `coordinator: writer lock`
 
 ### AGT-7 · Tools
 
-Agents talk to tc through MCP tools served by `tc mcp`.
+Agents talk to tcb through MCP tools served by `tcb mcp`.
 
-- Step agents: `tc_context`, `tc_submit`, `tc_message`, local git. Coordinator: `tc_item`, `tc_op`,
-  `tc_ask`, `tc_propose`, `tc_spawn`. The global agent and its tools are removed.
+- Step agents: `tcb_context`, `tcb_submit`, `tcb_message`, local git. Coordinator: `tcb_item`, `tcb_op`,
+  `tcb_ask`, `tcb_propose`, `tcb_spawn`. The global agent and its tools are removed.
 - Verified by: `mcp: tools listed by role`
 
 ### AGT-8 · The owner's word

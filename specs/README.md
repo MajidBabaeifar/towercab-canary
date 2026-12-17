@@ -1,10 +1,21 @@
 # Specs
 
-These files say what tc does. They are the source of truth: the code follows them, and a behaviour
+These files say what tcb does. They are the source of truth: the code follows them, and a behaviour
 change starts here, in the same commit as the code.
 
-The base is the note *wf: short spec (as implemented)* ([docs/base-note.md](../docs/base-note.md)), with wf renamed to tc. Features taken over from Towercab are added
+The base is the note *wf: short spec (as implemented)* ([docs/base-note.md](../docs/base-note.md)), with wf renamed to tcb. Features taken over from Towercab are added
 one by one, each as new rows in these files.
+
+## tcb and your flow
+
+tcb is a general builder of AI-native workflows, meant for anyone. Each user brings their own flow:
+the flow file, prompts, scripts and ticket-source plugins. tcb's own maintainers are users too, and
+their flow lives in its own repository, not here.
+
+So every change starts with one question: does everyone need this, or only one flow? Only the first
+belongs in tcb (engine, flow-file keys, safety, the source plugin interface, repositories, the
+interview, the app and the CLI). The second is a setting, prompt, script or plugin in that user's
+flow. A ticket tracker, for example, is a plugin in the user's flow; tcb ships none.
 
 ## How a requirement is written
 
@@ -22,6 +33,7 @@ Status line: `Draft` = agreed, not built. `Live: <IDs>` lists the built rows.
 | [engine.md](engine.md) | ENG | Items, stage runs, failures, workspaces, admission, timers, versions, restart, sections, operator actions |
 | [agents.md](agents.md) | AGT | Sessions and adapters, the coordinator, MCP tools, the owner's-word rule |
 | [ui.md](ui.md) | UI | The page (desktop app or browser): sidebar, header, terminal, shortcuts, deep links |
-| [cli.md](cli.md) | CLI | The `tc` command |
-| [safety.md](safety.md) | SAF | Local-only server, token, pushing only where allowed, no remote tools, env filtering |
+| [cli.md](cli.md) | CLI | The `tcb` command |
+| [repos.md](repos.md) | REPO | Naming repositories, git hosts, the clone cache, worktree cleanup |
+| [safety.md](safety.md) | SAF | Local-only server, token, what each agent may reach (push, network, secrets), env filtering |
 | [delivery.md](delivery.md) | DEL | The delivery example in `examples/delivery` |

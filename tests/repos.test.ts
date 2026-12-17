@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { credentialArgs, DEFAULT_HOSTS, resolveRepo } from '../src/repos.ts';
+import { boot, gitRepo, tmpHome, until, wf } from './helpers.ts';
+
+const commit = (dir: string, file: string, text: string) => {
+  writeFileSync(join(dir, file), text);
+  const g = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: dir, stdio: 'ignore' });
+  g('add', '.');
+  g('commit', '-q', '-m', file);
+};
+
+/** A "host" on disk: <root>/octo/shop.git, fed from a working repo. Returns the working repo and the url. */
+function localHost(): { root: string; work: string; url: string } {
+  const root = mkdtempSync(join(tmpdir(), 'tcb-host-'));
+  const work = gitRepo(join(root, 'work'));
+  execFileSync('git', ['clone', '-q', '--bare', work, join(root, 'octo', 'shop.git')]);
+  execFileSync('git', ['remote', 'add', 'origin', join(root, 'octo', 'shop.git')], { cwd: work });
+  return { root, work, url: `file://${root}` };
+}
+
+const flow = (url: string, steps: string) =>
+  wf(`hosts:
+  disk: { kind: github, url: "${url}" }
+repos:
+  shop: { remote: "disk:octo/shop", base_branch: main }
+actors:
+  agent: { adapter: mock }
+  run: { run: [sh, -c, "${steps}"] }
+stages: [{ id: a, steps: [{ id: x, actor: run }] }]
+`).replace('workspace: none', 'workspace: worktree');
+
+test('repos: a name, a remote and a folder resolve', () => {
+  const cfg = { repos: { shop: { id: 'shop', remote: 'github:octo/shop', base_branch: 'trunk' }, here: { id: 'here', path: 'checkouts/here' } }, hosts: {} };
+  const named = resolveRepo('shop', cfg, '/h', '/h/run');
+  assert.equal(named.kind, 'remote');
+  assert.deepEqual(named.kind === 'remote' && [named.url, named.cache, named.base_branch], ['https://github.com/octo/shop.git', '/h/run/repos/github/octo/shop.git', 'trunk']);
+  const direct = resolveRepo('github:octo/web.git', cfg, '/h', '/h/run');
+  assert.equal(direct.kind === 'remote' && direct.name, 'octo/web');
+  assert.deepEqual(resolveRepo('here', cfg, '/h', '/h/run'), { kind: 'local', path: '/h/checkouts/here', base_branch: undefined });
+  assert.deepEqual(resolveRepo('demo-repo', cfg, '/h', '/h/run'), { kind: 'local', path: '/h/demo-repo' });
+});
+
+test('repos: a github host uses the gh sign-in for https', () => {
+  assert.equal(DEFAULT_HOSTS.github.url, 'https://github.com');
+  assert.deepEqual(credentialArgs('https://github.com/octo/shop.git'), ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential']);
+  assert.deepEqual(credentialArgs('file:///tmp/octo/shop.git'), []);
+});
+
+test('repos: the first item clones and later items fetch', async () => {
+  const h = localHost();
+  const home = tmpHome(flow(h.url, 'sleep 30'));
+  const b = await boot(home);
+  try {
+    const one = b.e.create({ title: 'one', repo: 'shop' });
+    await until(() => b.e.mustItem(one.id).workspace, 10_000, 'first workspace');
+    const types = (id: number) => b.store.events(id).map((e) => e.type);
+    assert.ok(types(one.id).includes('repo_cloned'));
+    assert.ok(existsSync(join(home, 'run', 'repos', 'disk', 'octo', 'shop.git', 'HEAD')));
+    commit(h.work, 'new.txt', 'fresh\n');
+    execFileSync('git', ['push', '-q', 'origin', 'main'], { cwd: h.work });
+    const two = b.e.create({ title: 'two', repo: 'shop' });
+    await until(() => b.e.mustItem(two.id).workspace, 10_000, 'second workspace');
+    assert.ok(types(two.id).includes('repo_fetched'));
+  } finally {
+    await b.close();
+  }
+});
+
+test('repos: the worktree starts from the fetched base', async () => {
+  const h = localHost();
+  const home = tmpHome(flow(h.url, 'sleep 30'));
+  const b = await boot(home);
+  try {
+    const one = b.e.create({ title: 'one', repo: 'shop' });
+    await until(() => b.e.mustItem(one.id).workspace, 10_000, 'first workspace');
+    commit(h.work, 'new.txt', 'fresh\n');
+    execFileSync('git', ['push', '-q', 'origin', 'main'], { cwd: h.work });
+    const two = b.e.create({ title: 'two', repo: 'disk:octo/shop' });
+    const ws = await until(() => b.e.mustItem(two.id).workspace, 10_000, 'second workspace');
+    assert.equal(readFileSync(join(ws, 'new.txt'), 'utf8'), 'fresh\n');
+    assert.ok(!existsSync(join(b.e.mustItem(one.id).workspace as string, 'new.txt')), 'the first item keeps its own base');
+  } finally {
+    await b.close();
+  }
+});
+
+test("repos: a finished item's worktree is removed and its diff still shows", async () => {
+  const h = localHost();
+  const work = 'echo hi > made.txt && git add made.txt && git -c user.name=t -c user.email=t@example.invalid commit -qm made';
+  const b = await boot(tmpHome(flow(h.url, work)));
+  try {
+    const it = b.e.create({ title: 'one', repo: 'shop' });
+    const ws = await until(() => b.e.mustItem(it.id).workspace, 10_000, 'workspace');
+    await until(() => b.e.mustItem(it.id).status === 'done', 10_000, 'done');
+    const done = b.e.mustItem(it.id);
+    assert.equal(done.workspace, null);
+    assert.ok(!existsSync(ws));
+    assert.match(b.e.diffOf(done, false, true), /made\.txt/);
+  } finally {
+    await b.close();
+  }
+});
+
+test('repos: an unknown repo blocks the item with the reason', async () => {
+  const h = localHost();
+  const home = tmpHome(flow(h.url, 'sleep 30'));
+  const b = await boot(home);
+  try {
+    const it = b.e.create({ title: 'lost', repo: 'nowhere' });
+    await until(() => b.e.mustItem(it.id).status === 'blocked', 10_000, 'blocked');
+    assert.match(b.e.mustItem(it.id).blocked_reason ?? '', /could not get repository nowhere: 'nowhere' is not one of the flow's repos/);
+    assert.ok(b.store.events(it.id).some((e) => e.type === 'created'));
+  } finally {
+    await b.close();
+  }
+});

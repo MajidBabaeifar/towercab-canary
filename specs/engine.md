@@ -15,8 +15,10 @@ restart loses nothing.
 A new item pins the workflow, picks its route, gets a workspace and enters its first stage.
 
 - An item is `WI-<n>`; statuses active, blocked, done, dropped, cancelled. It pins the latest valid
-  workflow version, picks its route (WF-8), creates its workspace, starts its coordinator and
-  enters the first stage. A second open item for the same source ref is refused.
+  workflow version, picks its route (WF-8), starts its coordinator and enters the first stage, or
+  the interview first (ENG-16). Its workspace is made at once for a local folder, and before the
+  first stage runs when the repository must be cloned or fetched (REPO-3) or comes from the
+  interview. A second open item for the same source ref is refused.
 - Verified by: `engine: create enters the first stage`, `engine: second open item for a source ref is refused`
 
 ### ENG-2 · Running a stage
@@ -58,10 +60,11 @@ Every stage entry is logged, and the item shows a progress bar by phase.
 
 ### ENG-7 · Workspaces
 
-Each item works in its own git worktree, and tc never touches remotes.
+Each item works in its own git worktree, so items never clash, even on one repository.
 
-- `worktree` (default): `git worktree add -b tc/{id}-{slug} <run>/ws/<item> <base>` from the local
-  repo. `none`: a plain folder. tc never clones, fetches, commits or pushes.
+- `worktree` (default): `git worktree add -b tcb/{id}-{slug} <run>/ws/<item> <base>`, from a local
+  folder or from tcb's cache of a remote repository (REPO-3). `none`: a plain folder. tcb itself
+  never commits or pushes; it clones and fetches only into its cache.
 - Verified by: `workspace: worktree on the item branch`
 
 ### ENG-8 · Diffs
@@ -98,14 +101,14 @@ Timers survive a restart and can be sped up for tests.
 An item keeps the flow it started with; global settings follow the latest valid file.
 
 - Global keys (sources, adapters, limits, coordinator, ...) come from the latest valid version.
-  Changes take effect with `tc reload`.
+  Changes take effect with `tcb reload`.
 - Verified by: `engine: item keeps its pinned flow after reload`
 
 ### ENG-13 · State and restart
 
 State lives in SQLite, and a restart picks up where it left off without repeating unsafe work.
 
-- Database `run/tc.db`. After a restart, agents resume their sessions, idempotent scripts rerun,
+- Database `run/tcb.db`. After a restart, agents resume their sessions, idempotent scripts rerun,
   steps with `on_restart: block` or non-idempotent scripts block the item. Step runs and decisions
   belong to one stage entry, so a back-edge that resets visits never reuses an old result.
 - Verified by: `engine: restart reruns idempotent scripts and blocks unsafe ones`
@@ -130,11 +133,42 @@ A person or agent can steer an item with a small set of actions, each with a rea
 - `resume`, `goto <stage> [--carry n=ref]`, `rerun <step>`, `start <step>`, `force <outcome>`,
   `set_autonomy <level>`, `reroute <workflow> [--to stage]`, `cancel`, `stop <session>`, `note`,
   `ask`, `ask_clear`, `name`, `escalate`, `standing_order <stage> <choice> [--if
-  verdict_pass|always]`, `standing_order_clear`.
+  verdict_pass|always] [--for all]`, `standing_order_clear [<stage>] [--for all]`.
 - Each needs a reason and an expected item revision; a stale revision is rejected (HTTP 409).
   Final items accept only `note` and `name`.
 - Verified by: `ops: stale revision is 409`, `ops: final item accepts only note and name`,
   `ops: goto and force`, `ops: standing order decides the next approval`
+
+### ENG-16 · The interview
+
+A ticket that lacks what the flow needs is interviewed before work starts, so the person fills the
+gaps by answering questions instead of editing the ticket.
+
+- A stage lists what it needs from an item: `needs: {<field>: <what it is>}`. `repo` and
+  `base_branch` fill the item's own repository and base branch; any other name fills
+  `item.fields`. A need is missing when the item has no value or an empty one.
+- When a new item's route has a stage needing a missing field, the item enters the stage
+  `@interview` (shown as Interview) before the first stage. Its one agent step runs the interview
+  actor (WF-17), always read-only, in the tcb home. It gets the ticket, every stage on the route
+  with what it needs, and the missing fields; it asks the person in its terminal and submits the
+  output `fields`, one value per missing need.
+- tcb sets the values on the item, makes its workspace and enters the route's first stage. A field
+  still missing runs the interview again; at `interview.max_visits` the item is blocked naming the
+  missing fields. An item missing nothing skips the interview.
+- Verified by: `engine: a ticket missing a need is interviewed first`,
+  `engine: a complete ticket skips the interview`
+
+### ENG-17 · Remembered answers
+
+When the person tells tcb to remember an answer, tcb gives the same answer to the same approval on
+later items instead of asking again.
+
+- `standing_order <stage> <choice> --for all` stores the order for the whole tcb home (table
+  `standing_orders`), not only the item. Every later approval of that stage, in any item, is
+  decided the same way (with the comment `remembered answer`), until `standing_order_clear <stage>
+  --for all`. An item's own order wins, and an escalated item still waits. The coordinator does
+  this when the person says to remember an answer.
+- Verified by: `ops: a remembered answer decides later items`
 
 ## Out of scope
 

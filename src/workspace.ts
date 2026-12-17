@@ -1,4 +1,4 @@
-// Workspaces (ENG-7, ENG-8) and the push block (SAF-2). tc never clones, fetches, commits or pushes.
+// Workspaces (ENG-7, ENG-8) and the push block (SAF-2). tcb never clones, fetches, commits or pushes.
 
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -28,7 +28,7 @@ export function ensureNoPushHooks(runDir: string): string {
   const dir = join(runDir, 'git-hooks');
   mkdirSync(dir, { recursive: true });
   const hook = join(dir, 'pre-push');
-  writeFileSync(hook, '#!/bin/sh\necho "tc: pushing is blocked in tc workspaces" >&2\nexit 1\n');
+  writeFileSync(hook, '#!/bin/sh\necho "tcb: pushing is blocked in tcb workspaces" >&2\nexit 1\n');
   chmodSync(hook, 0o755);
   return dir;
 }
@@ -58,13 +58,18 @@ export interface WorkspaceSpec {
   dir: string;
 }
 
+/** A folder that is a git repository, plain or bare. */
+export function isGitRepo(dir: string): boolean {
+  return existsSync(join(dir, '.git')) || existsSync(join(dir, 'HEAD'));
+}
+
 export function createWorkspace(spec: WorkspaceSpec): { dir: string; branch: string | null } {
   if (spec.kind === 'none' || !spec.repo) {
     mkdirSync(spec.dir, { recursive: true });
     return { dir: spec.dir, branch: null };
   }
   const repo = resolve(spec.repo);
-  if (!existsSync(join(repo, '.git')) && !existsSync(join(repo, 'HEAD'))) throw new Error(`repo ${repo} is not a local git repository`);
+  if (!isGitRepo(repo)) throw new Error(`repo ${repo} is not a local git repository`);
   if (existsSync(spec.dir)) return { dir: spec.dir, branch: spec.branch };
   const exists = (() => {
     try {
