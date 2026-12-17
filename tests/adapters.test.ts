@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildLaunch } from '../src/adapters.ts';
+import { RESTART_NOTE, buildLaunch } from '../src/adapters.ts';
 import type { AgentActor } from '../src/config/types.ts';
 import { boot, tmpHome, until, wf } from './helpers.ts';
 
@@ -56,6 +56,9 @@ test('adapters: claude argv carries permission mode and mcp config', () => {
   assert.ok(['Edit', 'Write', 'NotebookEdit'].every((t) => rs.permissions.deny.includes(t)));
   assert.ok(!settings.permissions.deny.includes('Edit'), 'an edit actor may edit');
   assert.ok(!r.argv.includes('do it'));
+  // resumed after a restart: a short note, not the prompt, so the agent carries on
+  const rs2 = buildLaunch({ ...base, actor: actor(), adapter: 'claude', resume: 'abc', restarted: true });
+  assert.equal(rs2.argv.at(-1), RESTART_NOTE);
   // a new try in an earlier conversation (context: continue) sends its prompt
   const c = buildLaunch({ ...base, actor: actor(), adapter: 'claude', resume: 'abc', continuing: true });
   assert.equal(c.argv[c.argv.indexOf('--resume') + 1], 'abc');

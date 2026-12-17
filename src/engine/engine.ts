@@ -1017,6 +1017,7 @@ export class Engine extends EventEmitter {
         prompt: this.agentPrompt(item, stage, step),
         resume: resumeId,
         continuing: !resuming && !!resumeId,
+        restarted: resuming,
         home: this.home,
         env: { ...this.baseEnv(item, sid, true, { push: actor.push, secrets: actor.secrets, keep: actor.keep_env }), TCB_STEP: step.id },
         disallowed: g.security.agent_disallowed_commands,

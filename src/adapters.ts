@@ -38,6 +38,8 @@ export interface LaunchInput {
   resume?: string | null;
   /** a new try in an earlier conversation (`context: continue | resume`): send the prompt too */
   continuing?: boolean;
+  /** resumed after tcb restarted mid-try: this short note is sent instead of the prompt, so the agent carries on */
+  restarted?: boolean;
   home: string;
   env: Record<string, string>;
   disallowed: string[];
@@ -68,6 +70,10 @@ export function effectiveActor(a: AgentActor, level: string): AgentActor {
 
 const PERMISSION_MODE = { read_only: 'default', edit: 'acceptEdits', auto: 'bypassPermissions' } as const;
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
+
+/** What a step agent hears when tcb restarted while it was working (WF-10). */
+export const RESTART_NOTE =
+  'tcb restarted while you were working on this step. Carry on from where you were. If you were waiting for an answer from the person or the coordinator, keep waiting.';
 
 export function buildLaunch(i: LaunchInput): Launch {
   const actor = effectiveActor(i.actor, i.level);
@@ -116,6 +122,7 @@ export function buildLaunch(i: LaunchInput): Launch {
         ...actor.args,
       ];
       if (i.prompt && (!i.resume || i.continuing)) argv.push(i.prompt);
+      else if (i.resume && i.restarted) argv.push(RESTART_NOTE);
       return { argv, env, agentSession };
     }
     default: {
