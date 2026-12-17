@@ -52,6 +52,9 @@ stages: [{ id: a, gate: [{ approval: { id: G } }] }]
     const cfg = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(cfg.theme, 'dark');
     assert.deepEqual(cfg.projects['/elsewhere'], { hasTrustDialogAccepted: false, lastCost: 1 });
+    // another Claude session rewrites the config from its own copy: the entry comes back while the session starts
+    writeFileSync(file, JSON.stringify({ theme: 'dark', projects: { '/elsewhere': { hasTrustDialogAccepted: false, lastCost: 1 } } }));
+    await until(() => (JSON.parse(readFileSync(file, 'utf8')).projects[it.workspace as string] ?? {}).hasTrustDialogAccepted === true, 2000, 'trust entry back');
   } finally {
     await b.close();
     if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
