@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseLine } from '../src/engine/sources.ts';
 import { tmpHome, until, wf } from './helpers.ts';
@@ -129,4 +131,71 @@ test('cli: skill install writes the guide as a Claude Code skill', () => {
   assert.match(text, /tcb items --section your_move/);
   assert.match(text, /Act only on what the person asked for/);
   assert.match(run(dir, 'guide').stdout, /# Driving tcb from the command line/);
+});
+
+/** A PATH folder holding only the given commands, each a shell script. */
+function stubPath(scripts: Record<string, string>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'tcb-path-'));
+  for (const [name, body] of Object.entries(scripts)) {
+    writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+    chmodSync(join(dir, name), 0o755);
+  }
+  return dir;
+}
+const runWith = (path: string, home: string, ...args: string[]) => spawnSync(process.execPath, [...WF, '--home', home, ...args], { encoding: 'utf8', env: { ...process.env, PATH: path } });
+
+const GITHUB_FLOW = wf(`repos:
+  app: { remote: "github:acme/app" }
+actors:
+  agent: { adapter: mock }
+stages:
+  - { id: review, gate: [{ approval: { id: G3 } }] }
+`);
+
+test('cli: doctor says ready when every check passes', () => {
+  const home = tmpHome(GITHUB_FLOW);
+  const path = stubPath({
+    git: 'echo "git version 9.9.9"',
+    claude: 'echo "9.9.9 (Claude Code)"',
+    gh: '[ "$1 $2 $3 $4" = "auth status --hostname github.com" ] && exit 0; exit 9',
+    tcb: 'exit 0',
+  });
+  assert.equal(run(home, 'start', '--port', '0', '--adapter-override', '*=mock').status, 0);
+  try {
+    const r = runWith(path, home, 'doctor');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^ok\s+git\s+git version 9\.9\.9$/m);
+    assert.match(r.stdout, /^ok\s+claude\s+9\.9\.9 \(Claude Code\)$/m);
+    assert.match(r.stdout, /^ok\s+gh\s+signed in to github\.com$/m);
+    assert.match(r.stdout, /^ok\s+tcb\s+\/.*\/tcb$/m);
+    assert.match(r.stdout, /^ok\s+flow\s+t \(1 stages\)$/m);
+    assert.match(r.stdout, /^ok\s+server\s+answers at http:\/\/127\.0\.0\.1:\d+$/m);
+    assert.match(r.stdout, /^(ok|warn)\s+node\s+v\d+/m);
+    assert.match(r.stdout, /\nready\n$/);
+    const j = JSON.parse(runWith(path, home, '--json', 'doctor').stdout);
+    assert.equal(j.ok, true);
+    assert.deepEqual(j.checks.map((c: { name: string }) => c.name), ['node', 'git', 'claude', 'gh', 'tcb', 'flow', 'server']);
+  } finally {
+    run(home, 'stop');
+  }
+});
+
+test('cli: doctor says what to do and exits 1 when a check fails', () => {
+  const path = stubPath({ git: 'echo "git version 9.9.9"', gh: 'exit 1' });
+  const home = tmpHome(GITHUB_FLOW);
+  const r = runWith(path, home, 'doctor');
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /^ok\s+git\s/m);
+  assert.match(r.stdout, /^FAIL\s+claude\s+not on PATH → install Claude Code/m);
+  assert.match(r.stdout, /^FAIL\s+gh\s+not signed in to github\.com → run `gh auth login --hostname github\.com`$/m);
+  assert.match(r.stdout, /^FAIL\s+tcb\s+not on PATH → run `npm link` in /m);
+  assert.match(r.stdout, /^FAIL\s+server\s+no tcb server answers .* → run `tcb start`$/m);
+  assert.match(r.stdout, /\n4 checks failed\n$/);
+  assert.equal(existsSync(join(home, 'run')), false, 'doctor changes nothing');
+
+  // a flow without GitHub repositories only warns about gh; a broken flow fails
+  const bad = runWith(path, tmpHome('version: 2\nname: [oops'), 'doctor');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stdout, /^warn\s+gh\s+not signed in to github\.com \(this flow names no GitHub repository\)/m);
+  assert.match(bad.stdout, /^FAIL\s+flow\s+.* → fix it; `tcb validate` lists every problem$/m);
 });
