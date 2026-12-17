@@ -76,10 +76,13 @@ The diff of an item is shown per attempt or for the whole item.
 
 ### ENG-9 · Admission
 
-At most `max_running_sessions` agent sessions run at once; the rest wait in order.
+At most `max_running_sessions` agent sessions run at once; the rest wait, and work that is further
+along goes first.
 
-- FIFO queue; waiting steps show as `queued`.
-- Verified by: `engine: admission queue is FIFO`
+- When a slot frees up, it goes to the waiting step whose item is furthest along its route (a review
+  before a new build), so started work finishes before new work starts. Among equals, first come,
+  first served. Waiting steps show as `queued`.
+- Verified by: `engine: admission queue is FIFO`, `engine: admission serves the furthest item first`
 
 ### ENG-10 · Cancellation
 
