@@ -199,6 +199,30 @@ agents run all the time, such as the tests.
   SAF-3) still wins over both.
 - Verified by: `adapters: claude argv carries permission mode and mcp config`
 
+### ENG-21 · Sources check by themselves
+
+A source can say how often tcb should check it, and tcb then picks up new tickets on its own, in the
+background, without anyone running `tcb load`.
+
+- A `mock` or `plugin` source may set `poll: <duration>` (WF-5), at least `PT1M`. tcb loads from it
+  when the server starts and then every `poll` after the last check ended, creating items exactly as
+  `tcb load` would (accept, autonomy, defaults, route). A poll only takes new tickets: a ticket that
+  already has an item, open or finished, is skipped, so a cancelled item does not come back on the
+  next poll. `tcb load` still checks at once and works as before.
+- Refusals are noted only when they are new: a `polled` event (no item) lists the items created and
+  the tickets refused for the first time, or for a new reason; a poll with nothing new writes no
+  event. The refusals already noted are kept in the database (`meta`), so a restart does not note
+  them again.
+- A poll that fails (a plugin error, no network, a git error) never blocks the server: it is noted
+  as a `poll_failed` event (once per distinct error, not on every retry) and retried at the next
+  poll. Only one poll per source runs at a time. A reload picks up added, changed or removed `poll`
+  keys.
+- `tcb status` lists each polling source under `polls`: how often, when it last checked, when it
+  checks next, and the last error.
+- Verified by: `sources: a polling source picks up new tickets on its own`,
+  `sources: a poll notes only new refusals`, `sources: a failing poll is noted and retried`,
+  `workflow: poll must be at least a minute`
+
 ## Out of scope
 
 - Several people; items move between workflow versions.

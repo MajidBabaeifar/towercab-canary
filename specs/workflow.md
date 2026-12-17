@@ -55,7 +55,9 @@ A source is where items come from.
 - Kinds: `manual`, `mock` (`path` glob of fixture files), `plugin` (`module`, `options`).
 - Keys: `autonomy_from` (`{label: regex}` or `{field}`), `require_autonomy`, `accept` (expression) +
   `accept_reason`, `defaults` (repo, base_branch, priority, labels), `branch` (default
-  `tcb/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route).
+  `tcb/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route), `poll`
+  (a duration of at least `PT1M`; mock and plugin only: tcb loads from the source on that schedule,
+  ENG-21).
 - Verified by: `sources: mock source loads fixtures`, `sources: accept refuses with the reason`,
   `sources: autonomy from a label`
 
