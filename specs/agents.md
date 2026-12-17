@@ -45,7 +45,10 @@ Each item has one long-lived coordinator session that hears about important even
   has been quiet for 1.5 s, nobody typed in `person_quiet`, and the person has no unsent line in
   that terminal. At most `max_live_coordinators` are live (the stalest unviewed one hibernates to
   make room); a crashed one restarts, at most 3 times in 10 minutes.
-- Verified by: `coordinator: informs are debounced and sent when idle`
+- An active item that has no coordinator at all (creating it failed before the coordinator started)
+  gets one the next time the person acts on it (any `tcb op`, such as resume or rerun).
+- Verified by: `coordinator: informs are debounced and sent when idle`,
+  `coordinator: an item without one gets it when the person acts`
 
 ### AGT-4 · Hibernate and wake
 

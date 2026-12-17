@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { sectionOf } from '../src/engine/ops.ts';
+import { runOp, sectionOf } from '../src/engine/ops.ts';
 import { boot, tmpHome, until } from './helpers.ts';
 
 const yaml = (coord: string, extra = '', stages = '  - { id: a, gate: [{ approval: { id: G1 } }] }\n') => `version: 2
@@ -154,4 +154,20 @@ test('sessions: a waiting Claude prompt is detected even without spaces', async 
   assert.equal(waitsForPerson(screen, CLAUDE_PROMPT_PATTERNS), true);
   assert.equal(waitsForPerson('Running tests… 12 passed', CLAUDE_PROMPT_PATTERNS), false);
   assert.equal(waitsForPerson('Do you want to proceed?', []), false);
+});
+
+test('coordinator: an item without one gets it when the person acts', async () => {
+  const b = await boot(tmpHome(yaml('debounce: PT1S, hibernate_after: PT1H'), files));
+  try {
+    const it = b.e.create({ title: 'orphan' });
+    const sid = b.hub.coordId(it.id);
+    await until(() => b.e.sessions.get(sid));
+    // as if creating the item had failed before its coordinator started
+    await b.e.sessions.stop(sid, 1000);
+    b.store.db.prepare('DELETE FROM sessions WHERE id = ?').run(sid);
+    await runOp(b.e, it.id, { action: 'note', args: ['hello'], reason: 'r' });
+    await until(() => b.e.sessions.get(sid), 10_000, 'coordinator started');
+  } finally {
+    await b.close();
+  }
 });

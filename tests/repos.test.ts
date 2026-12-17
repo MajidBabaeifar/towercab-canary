@@ -105,3 +105,17 @@ test("repos: a finished item's worktree is removed and its diff still shows", as
     await b.close();
   }
 });
+
+test('repos: an unknown repo blocks the item with the reason', async () => {
+  const h = localHost();
+  const home = tmpHome(flow(h.url, 'sleep 30'));
+  const b = await boot(home);
+  try {
+    const it = b.e.create({ title: 'lost', repo: 'nowhere' });
+    await until(() => b.e.mustItem(it.id).status === 'blocked', 10_000, 'blocked');
+    assert.match(b.e.mustItem(it.id).blocked_reason ?? '', /could not get repository nowhere: 'nowhere' is not one of the flow's repos/);
+    assert.ok(b.store.events(it.id).some((e) => e.type === 'created'));
+  } finally {
+    await b.close();
+  }
+});

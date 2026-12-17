@@ -229,6 +229,11 @@ export class Hub {
     const host = this.e.global().coordinator;
     const item = this.e.store.item(ev.item);
     if (!item) return;
+    // an item that never got its coordinator (it failed while being created) gets one when the person acts on it
+    if (ev.type === 'op' && host && item.status === 'active' && !this.e.store.session(this.coordId(item.id)))
+      void this.startCoordinator(item.id).catch((err) => {
+        if (!this.e.stopping) this.e.event(item.id, 'coordinator_failed', { error: (err as Error).message });
+      });
     const text = informText(this.e, item, ev.type, ev.data);
     if (host?.inform.includes(ev.type)) this.queue(this.coordId(ev.item), text, IMPORTANT.includes(ev.type), item.id);
     if (ev.type === 'done' || ev.type === 'dropped' || ev.type === 'cancelled') {

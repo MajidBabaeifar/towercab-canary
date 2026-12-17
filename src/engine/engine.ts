@@ -13,7 +13,7 @@ import { filterEnv, type Sessions } from '../sessions.ts';
 import { FINAL, type Decision, type Item, type SessionRow, type StepRun, type Store } from '../store.ts';
 import type { Clock } from '../util/clock.ts';
 import { baseRef, isCached, resolveRepo, syncRepo } from '../repos.ts';
-import { branchName, createWorkspace, diff, git, headCommit, mergeBase, noPushEnv, removeWorkspace } from '../workspace.ts';
+import { branchName, createWorkspace, diff, git, headCommit, isGitRepo, mergeBase, noPushEnv, removeWorkspace } from '../workspace.ts';
 import { computeName, exprEnv, itemView, renderTemplate, resolveRef } from './context.ts';
 
 const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as new (o: object) => {
@@ -304,10 +304,11 @@ export class Engine extends EventEmitter {
     const item = this.store.insertItem(row);
     // ENG-16: a ticket missing what its route needs is interviewed first
     const missing = wf.interview ? Object.keys(this.missingNeeds(item)) : [];
-    // workspace: at once for a local folder; before the first stage for a remote repository (REPO-3)
+    // workspace: at once for a local folder; before the first stage for a remote repository (REPO-3).
+    // A folder that isn't a repository is left to the driver, which blocks the item with the reason (REPO-1).
     if (!missing.length) {
       const r = item.repo && wf.defaults.workspace === 'worktree' ? resolveRepo(item.repo, wf, this.home, this.runDir) : null;
-      if (r?.kind === 'local') {
+      if (r?.kind === 'local' && isGitRepo(r.path)) {
         const ws = createWorkspace({
           kind: 'worktree',
           repo: r.path,
@@ -316,7 +317,7 @@ export class Engine extends EventEmitter {
           dir: join(this.runDir, 'ws', `WI-${item.id}`),
         });
         this.store.patchItem(item.id, { workspace: ws.dir, branch: ws.branch, repo: r.path }, this.now());
-      } else if (!r) {
+      } else if (!r && !item.repo) {
         const dir = join(this.runDir, 'ws', `WI-${item.id}`);
         mkdirSync(dir, { recursive: true });
         this.store.patchItem(item.id, { workspace: dir }, this.now());
@@ -378,7 +379,10 @@ export class Engine extends EventEmitter {
       return true;
     }
     try {
-      const r = resolveRepo(item.repo, this.global(), this.home, this.runDir);
+      const cfg = this.global();
+      const r = resolveRepo(item.repo, cfg, this.home, this.runDir);
+      if (r.kind === 'local' && !isGitRepo(r.path))
+        throw new Error(cfg.repos[item.repo] ? `${r.path} is not a git repository` : `'${item.repo}' is not one of the flow's repos, and ${r.path} is not a git repository`);
       let repo = r.kind === 'local' ? r.path : r.cache;
       let base = item.base_branch;
       if (r.kind === 'remote') {

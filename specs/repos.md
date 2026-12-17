@@ -18,8 +18,13 @@ An item names its repository by a short name from the flow, by host and full nam
 - An item's `repo` is resolved in this order: a key of `repos` (WF-17); `<host>:<owner>/<name>`
   with a known host (REPO-2); otherwise a folder, relative to the home or absolute, as before.
 - `repos.<name>.base_branch` is used when neither the item nor its source gives one.
-- A repository that cannot be resolved or reached blocks the item with the reason.
-- Verified by: `repos: a name, a remote and a folder resolve`
+- A repository that cannot be resolved or reached blocks the item with the reason. A name that is
+  not in `repos`, not `<host>:<owner>/<name>` and not a git repository folder says so: "could not get
+  repository towercab-canary: 'towercab-canary' is not one of the flow's repos, and <home>/towercab-canary
+  is not a git repository". The item is still created in full, with its coordinator, so the person
+  sees it blocked rather than stuck on "starting".
+- Verified by: `repos: a name, a remote and a folder resolve`,
+  `repos: an unknown repo blocks the item with the reason`
 
 ### REPO-2 · Git hosts
 

@@ -58,13 +58,18 @@ export interface WorkspaceSpec {
   dir: string;
 }
 
+/** A folder that is a git repository, plain or bare. */
+export function isGitRepo(dir: string): boolean {
+  return existsSync(join(dir, '.git')) || existsSync(join(dir, 'HEAD'));
+}
+
 export function createWorkspace(spec: WorkspaceSpec): { dir: string; branch: string | null } {
   if (spec.kind === 'none' || !spec.repo) {
     mkdirSync(spec.dir, { recursive: true });
     return { dir: spec.dir, branch: null };
   }
   const repo = resolve(spec.repo);
-  if (!existsSync(join(repo, '.git')) && !existsSync(join(repo, 'HEAD'))) throw new Error(`repo ${repo} is not a local git repository`);
+  if (!isGitRepo(repo)) throw new Error(`repo ${repo} is not a local git repository`);
   if (existsSync(spec.dir)) return { dir: spec.dir, branch: spec.branch };
   const exists = (() => {
     try {
