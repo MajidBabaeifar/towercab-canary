@@ -76,11 +76,12 @@ interface SubmitHandler {
 export class Admission {
   max: number;
   running = 0;
-  queue: { go: () => void; signal: AbortSignal }[] = [];
+  queue: { go: () => void; signal: AbortSignal; rank: number }[] = [];
   constructor(max: number) {
     this.max = max;
   }
-  acquire(signal: AbortSignal, onQueued: () => void): Promise<() => void> {
+  /** rank: how far along the item is; a free slot goes to the furthest item first, then in order (ENG-9) */
+  acquire(signal: AbortSignal, onQueued: () => void, rank = 0): Promise<() => void> {
     const release = () => {
       this.running--;
       this.pump();
@@ -93,6 +94,7 @@ export class Admission {
     return new Promise((res, rej) => {
       const entry = {
         signal,
+        rank,
         go: () => {
           this.running++;
           res(once(release));
@@ -113,7 +115,11 @@ export class Admission {
     });
   }
   pump() {
-    while (this.running < this.max && this.queue.length) this.queue.shift()?.go();
+    while (this.running < this.max && this.queue.length) {
+      let best = 0;
+      for (let i = 1; i < this.queue.length; i++) if (this.queue[i].rank > this.queue[best].rank) best = i;
+      this.queue.splice(best, 1)[0].go();
+    }
   }
 }
 
@@ -1010,10 +1016,15 @@ export class Engine extends EventEmitter {
     // ENG-16: the interview never edits files
     const actor: AgentActor = stage.id === INTERVIEW_STAGE ? { ...eff, permissions: 'read_only' } : eff;
     const adapter = this.adapterFor(item, actorId, actor.adapter);
-    const release = await this.admission.acquire(signal, () => {
-      this.store.patchStepRun(run.id, { status: 'queued' });
-      this.changed(item.id);
-    });
+    const route = wf.workflows.find((w) => w.id === item.route)?.stages ?? [];
+    const release = await this.admission.acquire(
+      signal,
+      () => {
+        this.store.patchStepRun(run.id, { status: 'queued' });
+        this.changed(item.id);
+      },
+      Math.max(0, route.indexOf(item.stage)),
+    );
     try {
       this.store.patchStepRun(run.id, { status: 'running' });
       const sid = this.sessionId(item, sub ? `${step.id}-${sub}` : step.id, run);

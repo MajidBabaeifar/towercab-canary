@@ -337,6 +337,19 @@ test('engine: admission queue is FIFO', async () => {
   assert.equal(a.running, 0);
 });
 
+test('engine: admission serves the furthest item first', async () => {
+  const a = new Admission(1);
+  const order: string[] = [];
+  const ac = new AbortController();
+  const r1 = await a.acquire(ac.signal, () => {});
+  const build = a.acquire(ac.signal, () => {}, 0).then((r) => (order.push('build'), r));
+  const review = a.acquire(ac.signal, () => {}, 2).then((r) => (order.push('review'), r));
+  r1();
+  (await review)();
+  (await build)();
+  assert.deepEqual(order, ['review', 'build']);
+});
+
 test('engine: cancel stops the item', async () => {
   const { runOp } = await import('../src/engine/ops.ts');
   const b = await boot(tmpHome(wf(`${ACTORS}  hold: { run: "sleep 30" }\nstages: [{ id: a, steps: [{ id: x, actor: hold }] }]\n`)));
