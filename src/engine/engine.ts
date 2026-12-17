@@ -1021,6 +1021,7 @@ export class Engine extends EventEmitter {
         home: this.home,
         env: { ...this.baseEnv(item, sid, true, { push: actor.push, secrets: actor.secrets, keep: actor.keep_env }), TCB_STEP: step.id },
         disallowed: g.security.agent_disallowed_commands,
+        allowed: g.security.agent_allowed_commands,
         mockFile: actor.mock,
         role: 'step',
         push: actor.push,

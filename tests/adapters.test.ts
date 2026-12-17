@@ -42,7 +42,7 @@ test('adapters: claude argv carries permission mode and mcp config', () => {
   assert.deepEqual(mcp.mcpServers.tcb.args.slice(-1), ['mcp']);
   assert.equal(mcp.mcpServers.tcb.env.TCB_SESSION, 's1');
   const settings = JSON.parse(at('--settings'));
-  assert.deepEqual(settings.permissions.allow, ['mcp__tcb']);
+  assert.equal(settings.permissions.allow[0], 'mcp__tcb');
   assert.ok(settings.permissions.deny.includes('Bash(gh:*)'));
   assert.ok(settings.permissions.deny.includes('Bash(kubectl:*)'));
   assert.ok(settings.permissions.deny.includes('Bash(git push:*)'));
@@ -56,6 +56,11 @@ test('adapters: claude argv carries permission mode and mcp config', () => {
   assert.ok(['Edit', 'Write', 'NotebookEdit'].every((t) => rs.permissions.deny.includes(t)));
   assert.ok(!settings.permissions.deny.includes('Edit'), 'an edit actor may edit');
   assert.ok(!r.argv.includes('do it'));
+  // harmless commands need no OK (ENG-20); the flow adds its own; the deny list still wins
+  const sa = buildLaunch({ ...base, actor: actor(), adapter: 'claude', allowed: ['npm test'] });
+  const sset = JSON.parse(sa.argv[sa.argv.indexOf('--settings') + 1]);
+  for (const c of ['Bash(git status:*)', 'Bash(git log:*)', 'Bash(cat:*)', 'Bash(npm test:*)']) assert.ok(sset.permissions.allow.includes(c), c);
+  assert.ok(sset.permissions.deny.includes('Bash(git push:*)'));
   // resumed after a restart: a short note, not the prompt, so the agent carries on
   const rs2 = buildLaunch({ ...base, actor: actor(), adapter: 'claude', resume: 'abc', restarted: true });
   assert.equal(rs2.argv.at(-1), RESTART_NOTE);

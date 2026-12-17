@@ -43,6 +43,8 @@ export interface LaunchInput {
   home: string;
   env: Record<string, string>;
   disallowed: string[];
+  /** commands the flow lets agents run without asking, on top of SAFE_COMMANDS (ENG-20) */
+  allowed?: string[];
   mockFile?: string;
   role: string;
   /** SAF-5: this session may push, fetch, pull and use gh */
@@ -70,6 +72,14 @@ export function effectiveActor(a: AgentActor, level: string): AgentActor {
 
 const PERMISSION_MODE = { read_only: 'default', edit: 'acceptEdits', auto: 'bypassPermissions' } as const;
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
+
+/** Read-only commands an agent may run without asking (ENG-20). They read files and git history and change nothing. */
+export const SAFE_COMMANDS = [
+  'git status', 'git log', 'git diff', 'git show', 'git branch', 'git rev-parse', 'git ls-files', 'git blame',
+  'git grep', 'git merge-base', 'git describe', 'git remote -v', 'git worktree list', 'git stash list',
+  'ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'pwd', 'which', 'file', 'stat', 'tree', 'diff', 'sort', 'uniq', 'echo',
+  'sed -n', 'gh pr view', 'gh pr list', 'gh pr diff', 'gh pr checks', 'gh issue view', 'gh issue list', 'gh run view', 'gh run list',
+];
 
 /** What a step agent hears when tcb restarted while it was working (WF-10). */
 export const RESTART_NOTE =
@@ -102,7 +112,7 @@ export function buildLaunch(i: LaunchInput): Launch {
       if (perms === 'read_only') deny.push(...EDIT_TOOLS);
       const settings = {
         // tcb's own tools are always allowed: they enforce the owner's-word rule themselves (AGT-8)
-        permissions: { allow: ['mcp__tcb'], deny },
+        permissions: { allow: ['mcp__tcb', ...[...SAFE_COMMANDS, ...(i.allowed ?? [])].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`])], deny },
         hooks: {
           PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `${shq(process.execPath)} ${NODE_ARGS.join(' ')} ${shq(TCB_MAIN)} hook pretool` }] }],
         },

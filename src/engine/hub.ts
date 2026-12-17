@@ -115,6 +115,7 @@ export class Hub {
         home: this.e.home,
         env: this.e.baseEnv(item, sid, true, { push, secrets: actor.secrets && role !== 'helper', keep: actor.keep_env }),
         disallowed: g.security.agent_disallowed_commands,
+        allowed: g.security.agent_allowed_commands,
         mockFile: actor.mock,
         role,
       }),

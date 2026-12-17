@@ -599,7 +599,7 @@ function bool(ctx: Ctx, path: Path, v: unknown, fallback = false): boolean {
 
 function buildSecurity(ctx: Ctx, v: unknown): Workflow['security'] {
   const s = isObj(v) ? v : {};
-  keys(ctx, ['security'], s, ['unsafe_agent_args', 'env_deny', 'agent_disallowed_commands', 'allow_push', 'pretrust_workspaces', 'agent_access']);
+  keys(ctx, ['security'], s, ['unsafe_agent_args', 'env_deny', 'agent_disallowed_commands', 'agent_allowed_commands', 'allow_push', 'pretrust_workspaces', 'agent_access']);
   const aa = isObj(s.agent_access) ? s.agent_access : {};
   if (s.agent_access !== undefined && !isObj(s.agent_access)) ctx.err(['security', 'agent_access'], 'E103', 'must be a mapping {push, network, secrets}');
   keys(ctx, ['security', 'agent_access'], aa, ['push', 'network', 'secrets']);
@@ -610,6 +610,7 @@ function buildSecurity(ctx: Ctx, v: unknown): Workflow['security'] {
     unsafe_agent_args: u as 'refuse' | 'allow',
     env_deny: s.env_deny === undefined ? ['*TOKEN*', '*SECRET*', '*PASSWORD*', '*_KEY', 'AWS_*'] : strList(ctx, ['security', 'env_deny'], s.env_deny),
     agent_disallowed_commands: strList(ctx, ['security', 'agent_disallowed_commands'], s.agent_disallowed_commands),
+    agent_allowed_commands: strList(ctx, ['security', 'agent_allowed_commands'], s.agent_allowed_commands),
     pretrust_workspaces: s.pretrust_workspaces !== false,
     agent_access: {
       push: bool(ctx, ['security', 'agent_access', 'push'], aa.push),
