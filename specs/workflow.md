@@ -109,8 +109,9 @@ Each step names exactly one way of being run.
 
 - `actor: <agent>` needs `prompt` and a `session` with `context` (fresh | continue | resume
   `<step>`), optional `talk: required`, `complete: person`, `available.until`. `continue` and
-  `resume` open the earlier conversation and send the new try's prompt in it; only a try
-  interrupted by a restart is resumed without a prompt.
+  `resume` open the earlier conversation and send the new try's prompt in it. A try interrupted by
+  a restart is resumed in its own conversation with a short note instead of the prompt ("tcb
+  restarted while you were working on this step. Carry on…"), so it doesn't sit idle.
 - `actor: <script>` with `args`; `actor: <human>`: one enum output lists the outcomes;
   `actors: [a, b]` runs in parallel, aggregate `all_pass`; `wait:` polls with `until`, `every`
   (min PT10S), `outcomes`, `person_outcomes`, `timeout: {after, outcome}`, `retry`,
@@ -118,7 +119,7 @@ Each step names exactly one way of being run.
 - Any step: `when`, `retry`, `timeout`, `allow_failure`, `on_restart` (rerun|resume|block),
   JSON-schema `output`s or an outcome enum, `inputs` reading earlier outputs.
 - Verified by: `workflow: step needs exactly one runner`, `workflow: agent step needs a session context`,
-  `workflow: wait every below PT10S is an error`
+  `workflow: wait every below PT10S is an error`, `adapters: claude argv carries permission mode and mcp config`
 
 ### WF-11 · Gates
 
