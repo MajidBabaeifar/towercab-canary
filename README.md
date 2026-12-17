@@ -46,6 +46,8 @@ tcb --home examples/delivery load tracker         # loads the 23 demo tickets (4
 - `--home` is the folder with the workflow file; tcb keeps its database, logs and worktrees in
   its `run/` folder. To start over: stop, delete `run/`, and run `make-demo-repo.mjs` again.
 - `tcb validate` checks a workflow file without starting a server.
+- `tcb doctor` checks that the machine is ready (Node, git, `claude`, `gh` sign-in, `tcb` on PATH,
+  the workflow file, the server) and says what to do about anything missing. It changes nothing.
 
 ## Headless, and from a Claude session
 

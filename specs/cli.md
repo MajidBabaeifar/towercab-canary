@@ -21,7 +21,7 @@ Every command shares the same global options and exit codes.
 The CLI covers serving, checking, listing, creating, attaching and deciding.
 
 - `serve [--port] [--open] [--time-scale f] [--adapter-override a=mock] [--workflow f]`,
-  `validate [--workflow f]`, `reload`, `status`, `items [--section] [--stage] [--status]`,
+  `validate [--workflow f]`, `doctor [--workflow f]` (CLI-8), `reload`, `status`, `items [--section] [--stage] [--status]`,
   `show <item>`, `create --title T [...]` / `create --line "a3 KEY title"`, `load <source> [--repo p]`,
   `attach <item|session> [--child step] [--ro]` (Ctrl-] detaches),
   `send <target> "text" [--child step] [--no-submit]`, `approve`, `reject --comment`,
@@ -51,3 +51,27 @@ A plain Claude Code session can learn to drive tcb without extra setup.
   as a Claude Code skill to `<d>/tcb/SKILL.md` (default `~/.claude/skills`), so any session on the
   machine can use it.
 - Verified by: `cli: skill install writes the guide as a Claude Code skill`
+
+### CLI-8 · A doctor for the machine
+
+`tcb doctor` tells you, before you start items, whether this machine can run them, and what to do
+about anything that is missing; it never installs, signs in or changes anything.
+
+- `doctor [--workflow f]` runs these checks, each with a 5-second limit and side by side, so it
+  finishes in a few seconds:
+  - `node`: Node is version 24 or newer (the `engines` floor in `package.json`). From 22.18, which
+    runs `.ts` files without flags, up to 24 it is `warn`; older fails.
+  - `git`: `git --version` runs.
+  - `claude`: `claude --version` runs; the version is printed.
+  - `gh`: `gh auth status --hostname <h>` succeeds for every GitHub host of a repository the flow
+    names (in `repos`, `defaults.repo` or a source's `defaults.repo`). When the flow names none, it
+    checks `github.com` and reports a problem as `warn`, which does not fail the doctor.
+  - `tcb`: an executable `tcb` is on PATH; otherwise it says to run `npm link` in the tcb checkout.
+  - `flow`: the home's workflow file (`workflow.yaml` or `--workflow`) is valid; otherwise it prints
+    the first error and points to `tcb validate`.
+  - `server`: the home's server answers `/api/status`; otherwise it says to run `tcb start`.
+- Each check prints one line: `ok`, `warn` or `FAIL`, its name, what it found and, when not ok,
+  `→` what to do. The last line is `ready` or how many checks failed. With `--json` it prints
+  `{ ok, checks: [{ name, state, detail, fix? }] }`. Exit 0 when no check fails, otherwise 1.
+- Verified by: `cli: doctor says ready when every check passes`,
+  `cli: doctor says what to do and exits 1 when a check fails`

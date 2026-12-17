@@ -25,7 +25,7 @@ export async function runningServer(home: string): Promise<ServerInfo | null> {
     const { port, pid } = JSON.parse(readFileSync(sj, 'utf8')) as { port: number; pid: number };
     const token = readFileSync(tf, 'utf8').trim();
     const base = `http://127.0.0.1:${port}`;
-    const r = await fetch(`${base}/api/status`, { headers: { authorization: `Bearer ${token}` } });
+    const r = await fetch(`${base}/api/status`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000) });
     return r.ok ? { base, token, pid, url: `${base}/?token=${token}` } : null;
   } catch {
     return null;
@@ -132,6 +132,7 @@ the tcb home, and \`--json\` for machine-readable output.
   escalate, note, cancel, standing_order <stage> <choice> (add --for all to remember
   the answer for every item), and more.
 - \`tcb validate\` checks the workflow file; \`tcb reload\` loads it into the running server.
+- \`tcb doctor\` checks the machine is ready (Node, git, claude, GitHub sign-in, tcb on PATH, the flow, the server) and says what to fix.
 
 ## Rules
 

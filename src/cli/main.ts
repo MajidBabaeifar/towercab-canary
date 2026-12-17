@@ -1,4 +1,4 @@
-// The tcb command (CLI-1..CLI-4). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
+// The tcb command (CLI-1..CLI-4, CLI-8). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -13,6 +13,7 @@ import { Sessions } from '../sessions.ts';
 import { Store } from '../store.ts';
 import { Clock } from '../util/clock.ts';
 import { parseDuration } from '../util/duration.ts';
+import { doctor, formatChecks } from './doctor.ts';
 import { GUIDE, installSkill, matches, type Row, screenText, startServer, stopServer, type WaitFor } from './headless.ts';
 
 class Usage extends Error {}
@@ -61,6 +62,7 @@ const HELP = `tcb [--home dir] [--json] <command>
   start [serve options] | stop                            (the server in the background)
   app [serve options]                                     (the desktop app; starts the server)
   validate [--workflow f]
+  doctor [--workflow f]                                   (is this machine ready? changes nothing)
   reload | status
   items [--section s] [--stage s] [--status s]
   show <item>
@@ -318,6 +320,12 @@ export async function main(argv: string[]): Promise<number> {
         console.log(r.workflow ? `ok: ${r.workflow.name} (${Object.keys(r.workflow.stages).length} stages, ${r.workflow.workflows.length} workflows)` : 'invalid');
       }
       return r.workflow ? 0 : 1;
+    }
+    case 'doctor': {
+      const checks = await doctor(home, (a.flags.workflow as string) ?? 'workflow.yaml');
+      const ok = checks.every((c) => c.state !== 'fail');
+      print(a, { ok, checks }, () => formatChecks(checks));
+      return ok ? 0 : 1;
     }
     case 'start': {
       const s = await startServer(home, serveArgs(argv));
