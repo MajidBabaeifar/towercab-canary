@@ -235,6 +235,10 @@ export class Store {
       ref,
     );
   }
+  /** Any item, open or finished, made from this ticket (ENG-21). */
+  itemForRef(source: string, ref: string): Item | undefined {
+    return this.one<Item>('items', 'SELECT * FROM items WHERE source = ? AND source_ref = ? ORDER BY id DESC LIMIT 1', source, ref);
+  }
   patchItem(id: number, patch: Partial<Item>, now: number) {
     this.update('items', 'id', id, { ...patch, updated_at: now });
     this.run('UPDATE items SET rev = rev + 1 WHERE id = ?', id);

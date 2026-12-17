@@ -722,6 +722,7 @@ function buildSources(ctx: Ctx, v: unknown): Record<string, SourceDef> {
       'branch',
       'actor_overrides',
       'workflow',
+      'poll',
     ]);
     const kind = s.kind;
     if (kind !== 'manual' && kind !== 'mock' && kind !== 'plugin') {
@@ -730,6 +731,9 @@ function buildSources(ctx: Ctx, v: unknown): Record<string, SourceDef> {
     }
     if (kind === 'mock' && typeof s.path !== 'string') ctx.err([...p, 'path'], 'E102', 'a mock source needs a path glob');
     if (kind === 'plugin' && typeof s.module !== 'string') ctx.err([...p, 'module'], 'E102', 'a plugin source needs a module');
+    const poll = s.poll === undefined ? undefined : dur(ctx, [...p, 'poll'], s.poll, '');
+    if (poll && kind === 'manual') ctx.err([...p, 'poll'], 'E103', 'a manual source has nothing to poll');
+    else if (poll && parseDuration(poll) < 60_000) ctx.err([...p, 'poll'], 'E111', 'poll must be at least PT1M');
     const af = isObj(s.autonomy_from) ? s.autonomy_from : undefined;
     if (af?.label !== undefined)
       try {
@@ -757,6 +761,7 @@ function buildSources(ctx: Ctx, v: unknown): Record<string, SourceDef> {
       branch: str(ctx, [...p, 'branch'], s.branch) ?? 'tcb/{id}-{slug}',
       actor_overrides: strMap(ctx, [...p, 'actor_overrides'], s.actor_overrides) as Record<string, 'mock'>,
       workflow: str(ctx, [...p, 'workflow'], s.workflow),
+      poll: poll || undefined,
     };
   }
   return out;

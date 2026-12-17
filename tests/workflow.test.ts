@@ -119,6 +119,14 @@ test('workflow: wait every below PT10S is an error', () => {
   assert.match(msgs(wf(`${ACTORS}stages: [{ id: a, steps: [{ id: w, wait: { until: "echo ok", every: PT5S, outcomes: [ok] } }] }]\n`)), /E111/);
 });
 
+test('workflow: poll must be at least a minute', () => {
+  const src = (poll: string, kind = 'kind: mock, path: fx/*.yaml') => wf(`${ACTORS}stages: [{ id: a }]\n`).replace('  manual: { kind: manual }', `  fx: { ${kind}, poll: ${poll} }`);
+  assert.equal(load(src('PT5M')).workflow?.sources.fx.poll, 'PT5M');
+  assert.match(msgs(src('PT30S')), /E111 sources.fx.poll: poll must be at least PT1M/);
+  assert.match(msgs(src('soon')), /E105/);
+  assert.match(msgs(src('PT5M', 'kind: manual')), /E103 sources.fx.poll: a manual source has nothing to poll/);
+});
+
 test('workflow: errors carry line and column', () => {
   const r = load(wf(`${ACTORS}stages:\n  - id: a\n    steps:\n      - { id: s, actor: ghost }\n`));
   const d = r.diagnostics.find((x) => x.message.includes("unknown actor 'ghost'"));

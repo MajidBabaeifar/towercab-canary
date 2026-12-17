@@ -16,6 +16,8 @@ export interface SourceDef {
   branch: string;
   actor_overrides: Record<string, 'mock'>;
   workflow?: string;
+  /** ENG-21: load on this schedule in the background */
+  poll?: string;
 }
 
 export interface AgentActor {

@@ -15,6 +15,7 @@ import type { Clock } from '../util/clock.ts';
 import { baseRef, isCached, resolveRepo, syncRepo } from '../repos.ts';
 import { branchName, createWorkspace, diff, git, headCommit, isGitRepo, mergeBase, noPushEnv, removeWorkspace } from '../workspace.ts';
 import { computeName, exprEnv, itemView, renderTemplate, resolveRef } from './context.ts';
+import { Poller } from './poller.ts';
 
 const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as new (o: object) => {
   compile(s: object): ((d: unknown) => boolean) & { errors?: { instancePath: string; message?: string }[] | null };
@@ -140,6 +141,8 @@ export class Engine extends EventEmitter {
   latest?: { id: number; wf: Workflow };
   invalid: Diagnostic[] | null = null;
   admission: Admission;
+  /** ENG-21 */
+  poller: Poller;
   private flows = new Map<number, Workflow>();
   private drivers = new Map<number, { ac: AbortController; p: Promise<void> }>();
   private waiters = new Map<number, (d: Decision) => void>();
@@ -160,6 +163,7 @@ export class Engine extends EventEmitter {
     this.url = o.url ?? (() => '');
     this.token = o.token ?? '';
     this.admission = new Admission(4);
+    this.poller = new Poller(this);
     mkdirSync(this.runDir, { recursive: true });
   }
 
@@ -1294,10 +1298,12 @@ export class Engine extends EventEmitter {
         this.store.patchSession(s.id, { state: s.role === 'coordinator' ? 'hibernated' : 'ended', ended_at: this.now() });
     }
     for (const it of this.store.items()) if (it.status === 'active') this.startDriver(it.id);
+    this.poller.start();
   }
 
   async shutdown() {
     this.stopping = true;
+    await this.poller.stop();
     const ds = [...this.drivers.values()];
     for (const d of ds) d.ac.abort(new Aborted());
     await this.sessions.stopAll(1000);

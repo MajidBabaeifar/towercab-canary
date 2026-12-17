@@ -27,7 +27,8 @@ function toInput(f: Fixture, source: string, repo?: string): CreateInput {
   return { title, key: key ?? ref ?? null, source, source_ref: ref ?? key ?? null, labels: labels ?? [], fields, repo: repo ?? r, base_branch };
 }
 
-export async function loadSource(e: Engine, sourceId: string, opts: { repo?: string } = {}): Promise<LoadReport> {
+/** `poll` (ENG-21): only tickets that never had an item, and no `loaded` event; the poller notes what is new. */
+export async function loadSource(e: Engine, sourceId: string, opts: { repo?: string; poll?: boolean } = {}): Promise<LoadReport> {
   const src = e.global().sources[sourceId];
   if (!src) throw new Error(`unknown source '${sourceId}'`);
   let fixtures: Fixture[] = [];
@@ -52,6 +53,10 @@ export async function loadSource(e: Engine, sourceId: string, opts: { repo?: str
       report.skipped.push({ ref, reason: 'already open' });
       continue;
     }
+    if (opts.poll && e.store.itemForRef(sourceId, ref)) {
+      report.skipped.push({ ref, reason: 'had an item' });
+      continue;
+    }
     try {
       const it = e.create(toInput(f, sourceId, opts.repo));
       report.created.push({ id: it.id, name: it.name });
@@ -59,7 +64,7 @@ export async function loadSource(e: Engine, sourceId: string, opts: { repo?: str
       report.refused.push({ ref, reason: (err as Error).message.replace(/^refused: /, '') });
     }
   }
-  e.event(null, 'loaded', { source: sourceId, created: report.created.length, refused: report.refused.length });
+  if (!opts.poll) e.event(null, 'loaded', { source: sourceId, created: report.created.length, refused: report.refused.length });
   return report;
 }
 
