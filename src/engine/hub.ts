@@ -4,6 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildLaunch, promptPatterns, remoteDenied } from '../adapters.ts';
+import { canResume } from '../claude-trust.ts';
 import type { AgentActor, AgentHostDef } from '../config/types.ts';
 import { FINAL, type Decision, type Item, type SessionRow } from '../store.ts';
 import type { Engine } from './engine.ts';
@@ -145,7 +146,15 @@ export class Hub {
       await this.hibernate(victim.id);
     }
     const prev = this.e.store.session(sid);
-    const { adapter, launch, permissions, push, network } = this.hostLaunch('coordinator', host, item, sid, wake ? (prev?.agent_session ?? null) : null);
+    let resumeId = wake ? (prev?.agent_session ?? null) : null;
+    let l = this.hostLaunch('coordinator', host, item, sid, resumeId);
+    // Claude keeps a conversation under the folder it ran in: one never saved, or saved under a workspace
+    // tcb has since removed (a finished item), can't be resumed, so the coordinator starts fresh
+    if (resumeId && l.adapter === 'claude' && !canResume(item.workspace ?? this.e.home, resumeId)) {
+      resumeId = null;
+      l = this.hostLaunch('coordinator', host, item, sid, null);
+    }
+    const { adapter, launch, permissions, push, network } = l;
     this.e.spawnSession(
       { id: sid, item_id: itemId, role: 'coordinator', name: 'coordinator', step_run: null, actor: host.actor, adapter, state: 'running', agent_session: launch.agentSession, interactive: 1, flags: { permissions, push, network, prompt_patterns: promptPatterns(adapter, g.adapters[adapter]?.prompt_patterns) } },
       launch.argv,
