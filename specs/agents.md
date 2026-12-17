@@ -73,7 +73,8 @@ A step agent's question goes to the coordinator first, and to the person only if
 - It reaches Your move if the coordinator is down or does not answer within `relay_timeout`.
 - A question closes when it is answered in the asking agent's terminal or by the coordinator, and also
   when the asking agent ends (its step finished, failed or was rerun), so an old question never stays
-  in Your move. A restart of tcb does not close it: the agent resumes and still waits.
+  in Your move. A restart of tcb does not close it: the agent resumes and still waits. Questions whose
+  agent had already ended before tcb started are closed when it starts.
 - Verified by: `coordinator: child question relays to the person after timeout`,
   `coordinator: a question closes when its agent ends`
 

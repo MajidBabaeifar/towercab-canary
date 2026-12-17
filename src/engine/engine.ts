@@ -1346,6 +1346,12 @@ export class Engine extends EventEmitter {
   // ------------------------------------------------------------ restart (ENG-13)
 
   start() {
+    // AGT-5: questions from agents that had already ended before this start wait for no one
+    for (const d of this.store.openDecisions()) {
+      if (d.kind !== 'question') continue;
+      const s = this.store.session(String(d.data.from ?? ''));
+      if (!s || s.state === 'ended' || s.state === 'crashed') this.store.closeDecision(d.id, null, 'the agent that asked has ended', this.now());
+    }
     for (const s of this.store.sessions()) {
       // a coordinator marked crashed by an earlier shutdown sleeps too, and wakes when needed
       if ((['running', 'starting', 'idle', 'queued'].includes(s.state) || (s.role === 'coordinator' && s.state === 'crashed')) && !this.sessions.get(s.id))
