@@ -57,7 +57,10 @@ Idle, unviewed agents go to sleep and wake when needed.
 
 - After `hibernate_after` idle and unviewed, the session stops; selecting the row, attaching,
   typing or an important inform resumes it.
-- Verified by: `coordinator: hibernates and wakes on attach`
+- Stopping or restarting tcb puts coordinators to sleep the same way; it never counts as a crash,
+  so an item never shows "coordinator is down" just because tcb restarted.
+- Verified by: `coordinator: hibernates and wakes on attach`,
+  `coordinator: a restart leaves it asleep, not crashed`
 
 ### AGT-5 · Child questions
 

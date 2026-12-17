@@ -171,3 +171,21 @@ test('coordinator: an item without one gets it when the person acts', async () =
     await b.close();
   }
 });
+
+test('coordinator: a restart leaves it asleep, not crashed', async () => {
+  const home = tmpHome(yaml('debounce: PT1S, hibernate_after: PT1H'), files);
+  const b = await boot(home);
+  const it = b.e.create({ title: 'restart' });
+  const sid = b.hub.coordId(it.id);
+  await until(() => b.e.sessions.get(sid));
+  // as an earlier tcb left it: a coordinator marked crashed by its own shutdown
+  b.store.patchSession(sid, { state: 'crashed' });
+  await b.close();
+  const b2 = await boot(home);
+  try {
+    assert.equal(b2.store.session(sid)?.state, 'hibernated');
+    assert.equal(b2.hub.coordinatorDown(b2.e.mustItem(it.id)), false);
+  } finally {
+    await b2.close();
+  }
+});
