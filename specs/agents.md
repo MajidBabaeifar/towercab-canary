@@ -26,7 +26,8 @@ An adapter says how an agent CLI is started.
 - `claude`: Claude Code with tcb's MCP tools (pre-allowed: `permissions.allow: [mcp__tcb]`, since the
   tools enforce AGT-8 themselves) and `--permission-mode` from `permissions`
   (read_only → `default` with Edit, Write and NotebookEdit denied, edit → `acceptEdits`,
-  auto → `bypassPermissions`). `shell`: any CLI from an
+  auto → Claude's `auto` mode, where Claude's own safety check lets routine commands run and stops
+  risky ones; never `bypassPermissions`, which would let anything through). `shell`: any CLI from an
   argv template (no resume, no tools). `mock`: scripted fake agent from the actor's `mock` file or a
   default that submits a passing output. `codex` and `opencode` are declared and refuse to launch.
 - Prompt patterns: `adapters.<id>.prompt_patterns` (case-insensitive regexes, spaces ignored, since
@@ -92,3 +93,9 @@ Agents may only do harmless things on their own; anything else needs the owner's
   proposal the owner confirms or dismisses. `shell` agents cannot see owner prompts and always
   propose.
 - Verified by: `owner word: other actions need a quote or become a proposal`
+
+## Decisions
+
+- `auto` means Claude's `auto` mode, not `bypassPermissions` (2026-12-17): builders need to run their
+  own scripts and checks without a person approving each one, but nothing should get through unchecked.
+  Claude's auto mode keeps a safety check on every command; bypass has none.
