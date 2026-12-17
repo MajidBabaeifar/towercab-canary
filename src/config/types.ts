@@ -23,7 +23,8 @@ export interface AgentActor {
   kind: 'agent';
   adapter: string;
   model?: string;
-  permissions: 'read_only' | 'edit' | 'auto';
+  /** review: Claude's auto mode with file edits denied, for reviewers that run checks (AGT-2) */
+  permissions: 'read_only' | 'review' | 'edit' | 'auto';
   args: string[];
   per_level: Record<string, Partial<Pick<AgentActor, 'model' | 'permissions' | 'args'>>>;
   command?: Command;
@@ -229,6 +230,8 @@ export interface RepoDef {
   remote?: string;
   path?: string;
   base_branch?: string;
+  /** REPO-6: run in each new workspace of this repository, with network, before work starts (e.g. npm ci) */
+  setup?: string[];
 }
 
 export interface HostDef {

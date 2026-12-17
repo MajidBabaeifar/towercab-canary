@@ -425,7 +425,7 @@ function buildRepos(ctx: Ctx, v: unknown, hosts: Record<string, HostDef>): Recor
       ctx.err(p, 'E103', 'must be a mapping {remote | path, base_branch}');
       continue;
     }
-    keys(ctx, p, r, ['remote', 'path', 'base_branch']);
+    keys(ctx, p, r, ['remote', 'path', 'base_branch', 'setup']);
     const remote = str(ctx, [...p, 'remote'], r.remote);
     const path = str(ctx, [...p, 'path'], r.path);
     if (!!remote === !!path) ctx.err(p, 'E102', 'needs exactly one of remote or path');
@@ -434,7 +434,8 @@ function buildRepos(ctx: Ctx, v: unknown, hosts: Record<string, HostDef>): Recor
       if (!m) ctx.err([...p, 'remote'], 'E103', 'must be <host>:<owner>/<name>, like github:octo/shop');
       else if (m[1] !== 'github' && !hosts[m[1]]) ctx.err([...p, 'remote'], 'E104', `unknown host '${m[1]}'`);
     }
-    out[id] = { id, remote, path, base_branch: str(ctx, [...p, 'base_branch'], r.base_branch) };
+    const setup = r.setup === undefined ? undefined : strList(ctx, [...p, 'setup'], r.setup);
+    out[id] = { id, remote, path, base_branch: str(ctx, [...p, 'base_branch'], r.base_branch), ...(setup?.length ? { setup } : {}) };
   }
   return out;
 }
@@ -669,8 +670,8 @@ function buildActors(
       if (!BUILTIN_ADAPTERS.includes(adapter) && !adapters[adapter])
         ctx.err([...p, 'adapter'], 'E104', `unknown adapter '${adapter}'`);
       const perms = a.permissions ?? 'read_only';
-      if (!['read_only', 'edit', 'auto'].includes(perms as string))
-        ctx.err([...p, 'permissions'], 'E103', 'must be read_only, edit or auto');
+      if (!['read_only', 'review', 'edit', 'auto'].includes(perms as string))
+        ctx.err([...p, 'permissions'], 'E103', 'must be read_only, review, edit or auto');
       const args = strList(ctx, [...p, 'args'], a.args);
       const perLevel: Record<string, Obj> = isObj(a.per_level) ? (a.per_level as Record<string, Obj>) : {};
       for (const lv of Object.keys(perLevel)) if (!levels.includes(lv)) ctx.err([...p, 'per_level', lv], 'E104', `'${lv}' is not an autonomy level`);
@@ -683,7 +684,7 @@ function buildActors(
         kind: 'agent',
         adapter,
         model: str(ctx, [...p, 'model'], a.model),
-        permissions: perms as 'read_only' | 'edit' | 'auto',
+        permissions: perms as 'read_only' | 'review' | 'edit' | 'auto',
         args,
         per_level: perLevel as never,
         command: a.command === undefined ? undefined : cmd(ctx, [...p, 'command'], a.command),

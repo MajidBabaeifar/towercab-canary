@@ -327,7 +327,7 @@ export class Engine extends EventEmitter {
     // A folder that isn't a repository is left to the driver, which blocks the item with the reason (REPO-1).
     if (!missing.length) {
       const r = item.repo && wf.defaults.workspace === 'worktree' ? resolveRepo(item.repo, wf, this.home, this.runDir) : null;
-      if (r?.kind === 'local' && isGitRepo(r.path)) {
+      if (r?.kind === 'local' && isGitRepo(r.path) && !wf.repos[item.repo as string]?.setup) {
         const ws = createWorkspace({
           kind: 'worktree',
           repo: r.path,
@@ -397,6 +397,7 @@ export class Engine extends EventEmitter {
       this.store.patchItem(item.id, { workspace: dir }, this.now());
       return true;
     }
+    const setup = this.global().repos[item.repo]?.setup;
     try {
       const cfg = this.global();
       const r = resolveRepo(item.repo, cfg, this.home, this.runDir);
@@ -416,11 +417,20 @@ export class Engine extends EventEmitter {
       const source = this.global().sources[item.source];
       const ws = createWorkspace({ kind: 'worktree', repo, baseBranch: base, branch: branchName(source?.branch ?? 'tcb/{id}-{slug}', item.id, item.title, item.key), dir });
       this.store.patchItem(item.id, { workspace: ws.dir, branch: ws.branch, repo, stage_base: headCommit(ws.dir) }, this.now());
-      return true;
     } catch (e) {
       this.block(item.id, `could not get repository ${item.repo}: ${(e as Error).message}`);
       return false;
     }
+    // REPO-6: the repository's setup (dependencies) runs once in the new workspace, with network
+    if (setup?.length) {
+      this.event(item.id, 'setup', { command: setup.join(' ') });
+      const r = await this.runCommand(this.mustItem(item.id), 'script', 'setup', setup, this.baseEnv(this.mustItem(item.id), '', false), this.clock.ms('PT20M'), new AbortController().signal);
+      if (r.code !== 0) {
+        this.block(item.id, `setup \`${setup.join(' ')}\` failed${r.timedOut ? ' (timed out after 20 minutes)' : ` (exit ${r.code})`}: ${lastLines(r.tail)}`);
+        return false;
+      }
+    }
+    return true;
   }
 
   mustItem(id: number): Item {
