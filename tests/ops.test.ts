@@ -35,7 +35,7 @@ test('ops: final item accepts only note and name', async () => {
     await runOp(b.e, it.id, { action: 'cancel', reason: 'stop' });
     await runOp(b.e, it.id, { action: 'name', args: ['renamed'], reason: 'tidy' });
     assert.equal(b.e.mustItem(it.id).name, 'renamed');
-    await assert.rejects(runOp(b.e, it.id, { action: 'resume', reason: 'x' }), (e: OpError) => e.status === 409 && /only note and name/.test(e.message));
+    await assert.rejects(runOp(b.e, it.id, { action: 'resume', reason: 'x' }), (e: OpError) => e.status === 409 && /only note, name and reopen/.test(e.message));
   } finally {
     await b.close();
   }
@@ -149,6 +149,23 @@ test('ops: upgrade moves an item to the latest flow', async () => {
     assert.notEqual(b.e.mustItem(it.id).version_id, before);
     assert.equal(b.e.mustItem(it.id).stage, 'a');
     await until(() => b.store.activeStepRuns(it.id).length);
+  } finally {
+    await b.close();
+  }
+});
+
+test('ops: reopen puts a finished item back to work', async () => {
+  const b = await boot(tmpHome(BASE));
+  try {
+    const it = b.e.create({ title: 'closed too early' });
+    await until(() => b.store.activeStepRuns(it.id).length);
+    await runOp(b.e, it.id, { action: 'cancel', args: [], reason: 'r' });
+    await until(() => b.e.mustItem(it.id).status === 'cancelled');
+    await assert.rejects(runOp(b.e, it.id, { action: 'goto', args: ['b'], reason: 'r' }), (e: OpError) => e.status === 409);
+    await runOp(b.e, it.id, { action: 'reopen', args: ['b'], reason: 'it was not finished' });
+    await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'approval'));
+    assert.equal(b.e.mustItem(it.id).status, 'active');
+    await assert.rejects(runOp(b.e, it.id, { action: 'reopen', args: [], reason: 'r' }), (e: OpError) => e.status === 409);
   } finally {
     await b.close();
   }
