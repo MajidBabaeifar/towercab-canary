@@ -350,6 +350,24 @@ test('engine: admission serves the furthest item first', async () => {
   assert.deepEqual(order, ['review', 'build']);
 });
 
+test('engine: a finishing step uses the reserved slot', async () => {
+  const a = new Admission(1, 1);
+  const ac = new AbortController();
+  const build = await a.acquire(ac.signal, () => {});
+  let waiting = 0;
+  const build2 = a.acquire(ac.signal, () => waiting++, 0);
+  // the merge gets the reserved slot at once although a build holds the only normal slot
+  const merge = await a.acquire(ac.signal, () => waiting++, 6, true);
+  assert.equal(waiting, 1);
+  assert.equal(a.running, 2);
+  // the second build still waits for the normal slot, never the reserved one
+  merge();
+  assert.equal(a.running, 1);
+  build();
+  (await build2)();
+  assert.equal(a.running, 0);
+});
+
 test('engine: cancel stops the item', async () => {
   const { runOp } = await import('../src/engine/ops.ts');
   const b = await boot(tmpHome(wf(`${ACTORS}  hold: { run: "sleep 30" }\nstages: [{ id: a, steps: [{ id: x, actor: hold }] }]\n`)));

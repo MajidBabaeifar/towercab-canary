@@ -131,6 +131,8 @@ export interface StageDef {
   phase: string;
   description?: string;
   progress: 'show' | 'hide';
+  /** short closing work (open a PR, merge): may use the finishing slots (ENG-9) */
+  finishing?: boolean;
   steps: StepDef[];
   gate: GateCond[];
   on: Record<string, Edge>;
@@ -198,7 +200,7 @@ export interface Workflow {
     default: string;
     raise_after_start: 'allow' | 'refuse';
   };
-  limits: { max_running_sessions: number; max_live_coordinators: number };
+  limits: { max_running_sessions: number; max_live_coordinators: number; finishing_slots: number };
   security: {
     unsafe_agent_args: 'refuse' | 'allow';
     env_deny: string[];
