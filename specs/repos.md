@@ -60,6 +60,17 @@ When an item ends, its worktree is removed; the cache and the item's branch stay
   still removed only by `purge`.
 - Verified by: `repos: a finished item's worktree is removed and its diff still shows`
 
+### REPO-6 · Setting up a workspace
+
+A repository can name a command that gets each new workspace ready, such as installing its
+dependencies, so agents without network still find what they need.
+
+- `repos.<name>.setup: [cmd, args…]` runs once in each new workspace of that repository, after the
+  worktree is made and before the first stage. It runs as a script (with network, like tcb's own git
+  fetches) for at most 20 minutes, and the item's history notes `setup`.
+- If it fails, the item blocks with the command, its exit code and its last lines.
+- Verified by: `repos: setup runs in each new workspace`, `repos: a failing setup blocks the item`
+
 ## Out of scope
 
 - GitLab and other hosts: the next host kinds behind REPO-2.

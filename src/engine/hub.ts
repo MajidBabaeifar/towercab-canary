@@ -573,11 +573,11 @@ export class Hub {
     }
     const editing = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool);
     if (!editing) return { allow: true };
-    if (row.role === 'helper' || row.flags.permissions === 'read_only') return { allow: false, reason: 'tcb: this session is read-only' };
+    if (row.role === 'helper' || row.flags.permissions === 'read_only' || row.flags.permissions === 'review') return { allow: false, reason: 'tcb: this session is read-only' };
     if (row.role === 'coordinator') {
       const host = this.e.global().coordinator;
       if (host?.edits === 'never') return { allow: false, reason: 'tcb: the coordinator does not edit (edits: never)' };
-      const writer = this.e.store.sessions(row.item_id).find((s) => s.role === 'step' && this.e.sessions.get(s.id) && s.flags.permissions !== 'read_only');
+      const writer = this.e.store.sessions(row.item_id).find((s) => s.role === 'step' && this.e.sessions.get(s.id) && s.flags.permissions !== 'read_only' && s.flags.permissions !== 'review');
       if (writer) return { allow: false, reason: `tcb: ${writer.name} is writing; wait until it finishes` };
     }
     return { allow: true };

@@ -70,7 +70,7 @@ export function effectiveActor(a: AgentActor, level: string): AgentActor {
   return { ...a, model: pl.model ?? a.model, permissions: pl.permissions ?? a.permissions, args: pl.args ?? a.args };
 }
 
-const PERMISSION_MODE = { read_only: 'default', edit: 'acceptEdits', auto: 'auto' } as const;
+const PERMISSION_MODE = { read_only: 'default', review: 'auto', edit: 'acceptEdits', auto: 'auto' } as const;
 const EDIT_TOOLS = ['Edit', 'Write', 'NotebookEdit'];
 
 /** Read-only commands an agent may run without asking (ENG-20). They read files and git history and change nothing. */
@@ -109,7 +109,7 @@ export function buildLaunch(i: LaunchInput): Launch {
       if (!i.push && !i.network) deny.push('Bash(git fetch:*)', 'Bash(git pull:*)');
       if (!i.network) deny.push('Bash(git clone:*)', 'WebFetch');
       // read_only: Claude's normal mode, but no file edits (plan mode would ask before every tcb tool)
-      if (perms === 'read_only') deny.push(...EDIT_TOOLS);
+      if (perms === 'read_only' || perms === 'review') deny.push(...EDIT_TOOLS);
       const settings = {
         // tcb's own tools are always allowed: they enforce the owner's-word rule themselves (AGT-8)
         permissions: { allow: ['mcp__tcb', ...[...SAFE_COMMANDS, ...(i.allowed ?? [])].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`])], deny },

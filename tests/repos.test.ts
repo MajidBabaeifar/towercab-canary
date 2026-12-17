@@ -119,3 +119,32 @@ test('repos: an unknown repo blocks the item with the reason', async () => {
     await b.close();
   }
 });
+
+const withSetup = (url: string, setup: string) =>
+  flow(url, 'sleep 30').replace('shop: { remote: "disk:octo/shop", base_branch: main }', `shop: { remote: "disk:octo/shop", base_branch: main, setup: [sh, -c, "${setup}"] }`);
+
+test('repos: setup runs in each new workspace', async () => {
+  const h = localHost();
+  const b = await boot(tmpHome(withSetup(h.url, 'echo ready > .setup-done')));
+  try {
+    const it = b.e.create({ title: 'deps', repo: 'shop' });
+    await until(() => b.store.activeStepRuns(it.id).some((r) => r.step === 'x'), 10_000, 'first step');
+    const ws = b.e.mustItem(it.id).workspace as string;
+    assert.equal(readFileSync(join(ws, '.setup-done'), 'utf8').trim(), 'ready');
+    assert.ok(b.store.events(it.id).some((e) => e.type === 'setup'));
+  } finally {
+    await b.close();
+  }
+});
+
+test('repos: a failing setup blocks the item', async () => {
+  const h = localHost();
+  const b = await boot(tmpHome(withSetup(h.url, 'echo no deps; exit 3')));
+  try {
+    const it = b.e.create({ title: 'broken deps', repo: 'shop' });
+    await until(() => b.e.mustItem(it.id).status === 'blocked', 10_000, 'blocked');
+    assert.match(b.e.mustItem(it.id).blocked_reason ?? '', /setup `sh -c echo no deps; exit 3` failed \(exit 3\)/);
+  } finally {
+    await b.close();
+  }
+});

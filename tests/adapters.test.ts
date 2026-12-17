@@ -38,6 +38,10 @@ test('adapters: claude argv carries permission mode and mcp config', () => {
   assert.equal(l.argv[0], 'claude');
   assert.equal(at('--model'), 'opus');
   assert.equal(at('--permission-mode'), 'auto');
+  // review: auto mode, but no file edits
+  const rv = buildLaunch({ ...base, actor: actor({ permissions: 'review' }), adapter: 'claude' });
+  assert.equal(rv.argv[rv.argv.indexOf('--permission-mode') + 1], 'auto');
+  assert.ok(JSON.parse(rv.argv[rv.argv.indexOf('--settings') + 1]).permissions.deny.includes('Edit'));
   const mcp = JSON.parse(at('--mcp-config'));
   assert.deepEqual(mcp.mcpServers.tcb.args.slice(-1), ['mcp']);
   assert.equal(mcp.mcpServers.tcb.env.TCB_SESSION, 's1');
