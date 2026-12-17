@@ -75,6 +75,19 @@ test('coordinator: child question relays to the person after timeout', async () 
   }
 });
 
+test('coordinator: a question closes when its agent ends', async () => {
+  const b = await boot(tmpHome(yaml('relay_timeout: PT1H, hibernate_after: PT1H', '', '  - { id: a, steps: [{ id: x, actor: asker, prompt: prompts/p.md }] }\n'), files));
+  try {
+    const it = b.e.create({ title: 'old question' });
+    await until(() => b.store.openDecisions(it.id).find((d) => d.kind === 'question'));
+    const child = b.store.sessions(it.id).find((s) => s.role === 'step')?.id as string;
+    await b.e.sessions.stop(child, 1000);
+    await until(() => !b.store.openDecisions(it.id).some((d) => d.kind === 'question'), 5000, 'question closed');
+  } finally {
+    await b.close();
+  }
+});
+
 test('coordinator: at most two helpers', async () => {
   const b = await boot(tmpHome(yaml('hibernate_after: PT1H'), files));
   try {
