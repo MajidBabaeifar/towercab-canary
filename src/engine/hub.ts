@@ -187,7 +187,8 @@ export class Hub {
     const live = this.e.sessions.get(sid);
     live?.exited.then((code) => {
       const row = this.e.store.session(sid);
-      if (!row || row.state === 'hibernated' || code === 0) return;
+      // tcb shutting down stops its coordinators: that is no crash (ENG-13)
+      if (!row || row.state === 'hibernated' || code === 0 || this.e.stopping) return;
       const item = row.item_id ? this.e.store.item(row.item_id) : null;
       if (item && FINAL.includes(item.status)) return;
       const now = this.e.now();

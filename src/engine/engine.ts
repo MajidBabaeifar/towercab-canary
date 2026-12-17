@@ -1289,7 +1289,8 @@ export class Engine extends EventEmitter {
 
   start() {
     for (const s of this.store.sessions()) {
-      if (['running', 'starting', 'idle', 'queued'].includes(s.state) && !this.sessions.get(s.id))
+      // a coordinator marked crashed by an earlier shutdown sleeps too, and wakes when needed
+      if ((['running', 'starting', 'idle', 'queued'].includes(s.state) || (s.role === 'coordinator' && s.state === 'crashed')) && !this.sessions.get(s.id))
         this.store.patchSession(s.id, { state: s.role === 'coordinator' ? 'hibernated' : 'ended', ended_at: this.now() });
     }
     for (const it of this.store.items()) if (it.status === 'active') this.startDriver(it.id);
