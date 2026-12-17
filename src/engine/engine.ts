@@ -1160,7 +1160,8 @@ export class Engine extends EventEmitter {
   openDecision(item: Item, kind: Decision['kind'], ref: string, prompt: string | null, choices: string[], data: Record<string, unknown> = {}, dueAt: number | null = null): Decision {
     const visit = this.store.visits(item.id, item.stage);
     const existing = this.store.findDecision(item.id, kind, item.entry, ref);
-    if (existing && (existing.status === 'open' || kind === 'approval' || kind === 'person')) return existing;
+    // an answered approval is kept for this entry; one closed unanswered by a restart of the item (superseded) asks again
+    if (existing && (existing.status === 'open' || ((kind === 'approval' || kind === 'person') && existing.choice != null))) return existing;
     const d = this.store.addDecision({ item_id: item.id, kind, stage: item.stage, visit, entry: item.entry, ref, prompt, choices, data, created_at: this.now(), due_at: dueAt });
     if (kind === 'approval' || kind === 'person') this.event(item.id, 'gate_opened', { decision: d.id, ref, choices });
     else this.changed(item.id);

@@ -146,12 +146,12 @@ A person or agent can steer an item with a small set of actions, each with a rea
   branch, which tcb keeps.
 - `upgrade` moves the item to the latest valid flow version, so a fix to the flow (an actor's
   permissions, a prompt) reaches an item already under way. Its route and stage must still exist;
-  the current step starts again under the new version.
+  the current step starts again under the new version; an approval that was open is asked again.
 - Each needs a reason and an expected item revision; a stale revision is rejected (HTTP 409).
   Final items accept only `note`, `name` and `reopen`.
 - Verified by: `ops: stale revision is 409`, `ops: final item accepts only note and name`,
   `ops: goto and force`, `ops: standing order decides the next approval`, `ops: upgrade moves an item to the latest flow`,
-  `ops: reopen puts a finished item back to work`
+  `ops: reopen puts a finished item back to work`, `ops: upgrade at an open gate asks again`
 
 ### ENG-16 · The interview
 

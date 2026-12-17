@@ -170,3 +170,21 @@ test('ops: reopen puts a finished item back to work', async () => {
     await b.close();
   }
 });
+
+test('ops: upgrade at an open gate asks again', async () => {
+  const home = tmpHome(BASE);
+  const b = await boot(home);
+  try {
+    const it = b.e.create({ title: 'at the gate' });
+    await until(() => b.store.activeStepRuns(it.id).length);
+    await runOp(b.e, it.id, { action: 'goto', args: ['b'], reason: 'r' });
+    await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'approval'));
+    writeFileSync(join(home, 'workflow.yaml'), BASE.replace('hold: { run: "sleep 30" }', 'hold: { run: "sleep 31" }'));
+    assert.equal(b.e.reload().ok, true);
+    await runOp(b.e, it.id, { action: 'upgrade', args: [], reason: 'new flow' });
+    await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'approval'));
+    assert.equal(b.e.mustItem(it.id).status, 'active');
+  } finally {
+    await b.close();
+  }
+});
