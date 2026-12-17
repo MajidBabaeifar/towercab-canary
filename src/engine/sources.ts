@@ -4,12 +4,15 @@ import { globSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse } from 'yaml';
+import { resolveRepo } from '../repos.ts';
 import type { CreateInput, Engine } from './engine.ts';
 
 export interface LoadReport {
   created: { id: number; name: string }[];
   refused: { ref: string; reason: string }[];
   skipped: { ref: string; reason: string }[];
+  /** Tickets left out because they are for another repo than `--repo` (CLI-6). */
+  other_repos: number;
 }
 
 interface Fixture {
@@ -22,9 +25,23 @@ interface Fixture {
   [k: string]: unknown;
 }
 
-function toInput(f: Fixture, source: string, repo?: string): CreateInput {
-  const { ref, key, title, labels, repo: r, base_branch, ...fields } = f;
-  return { title, key: key ?? ref ?? null, source, source_ref: ref ?? key ?? null, labels: labels ?? [], fields, repo: repo ?? r, base_branch };
+function toInput(f: Fixture, source: string): CreateInput {
+  const { ref, key, title, labels, repo, base_branch, ...fields } = f;
+  return { title, key: key ?? ref ?? null, source, source_ref: ref ?? key ?? null, labels: labels ?? [], fields, repo, base_branch };
+}
+
+/** CLI-6: the same repo as written, or both resolve to the same repository. */
+function sameRepo(e: Engine, a: string, b: string): boolean {
+  if (a === b) return true;
+  const id = (v: string) => {
+    try {
+      const r = resolveRepo(v, e.global(), e.home, e.runDir);
+      return r.kind === 'local' ? `local:${r.path}` : `${r.host.id}:${r.name}`;
+    } catch {
+      return `raw:${v}`;
+    }
+  };
+  return id(a) === id(b);
 }
 
 /** `poll` (ENG-21): only tickets that never had an item, and no `loaded` event; the poller notes what is new. */
@@ -46,9 +63,17 @@ export async function loadSource(e: Engine, sourceId: string, opts: { repo?: str
     if (typeof mod.load !== 'function') throw new Error(`plugin ${src.module} has no load(options, ctx) export`);
     fixtures = await mod.load(src.options ?? {}, { home: e.home, mode: e.mode });
   }
-  const report: LoadReport = { created: [], refused: [], skipped: [] };
+  const report: LoadReport = { created: [], refused: [], skipped: [], other_repos: 0 };
+  const wf = e.global();
   for (const f of fixtures) {
     const ref = String(f.ref ?? f.key ?? f.title);
+    if (opts.repo) {
+      const repo = f.repo ?? src.defaults.repo ?? wf.defaults.repo;
+      if (!repo || !sameRepo(e, String(repo), opts.repo)) {
+        report.other_repos++;
+        continue;
+      }
+    }
     if (e.store.openItemForRef(sourceId, ref)) {
       report.skipped.push({ ref, reason: 'already open' });
       continue;
@@ -58,7 +83,7 @@ export async function loadSource(e: Engine, sourceId: string, opts: { repo?: str
       continue;
     }
     try {
-      const it = e.create(toInput(f, sourceId, opts.repo));
+      const it = e.create(toInput(f, sourceId));
       report.created.push({ id: it.id, name: it.name });
     } catch (err) {
       report.refused.push({ ref, reason: (err as Error).message.replace(/^refused: /, '') });
