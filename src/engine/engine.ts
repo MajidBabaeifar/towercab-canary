@@ -127,6 +127,9 @@ function once(f: () => void): () => void {
   };
 }
 
+/** How long tcb keeps a new session's folder marked trusted while Claude Code starts (SAF-4). */
+const TRUST_HOLD_MS = 8000;
+
 export class Engine extends EventEmitter {
   home: string;
   runDir: string;
@@ -786,6 +789,16 @@ export class Engine extends EventEmitter {
       } catch (e) {
         this.event(row.item_id, 'trust_failed', { folder: cwd, error: (e as Error).message });
       }
+      // other running Claude sessions rewrite the same config from their own copy and can drop the
+      // entry before the new session reads it: keep it there while the session starts
+      let left = TRUST_HOLD_MS / 250;
+      const hold = setInterval(() => {
+        try {
+          trustFolder(cwd);
+        } catch {}
+        if (--left <= 0) clearInterval(hold);
+      }, 250);
+      hold.unref();
     }
     const log = join(this.runDir, 'sessions', `${row.id}.log`);
     const existing = this.store.session(row.id);
