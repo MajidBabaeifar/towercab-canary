@@ -91,7 +91,7 @@ test('workflow: security allow_push points to actor push', () => {
 
 test('workflow: defaults fill limits', () => {
   const r = load(wf(`${ACTORS}stages: [{ id: a, steps: [{ id: s, actor: sh }] }]\n`));
-  assert.deepEqual(r.workflow?.limits, { max_running_sessions: 4, max_live_coordinators: 8 });
+  assert.deepEqual(r.workflow?.limits, { max_running_sessions: 4, max_live_coordinators: 8, finishing_slots: 1 });
   assert.equal(r.workflow?.defaults.person_quiet, 'PT60S');
   assert.equal(r.workflow?.defaults.output_nudges, 2);
 });

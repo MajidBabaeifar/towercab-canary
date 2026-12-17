@@ -82,7 +82,11 @@ along goes first.
 - When a slot frees up, it goes to the waiting step whose item is furthest along its route (a review
   before a new build), so started work finishes before new work starts. Among equals, first come,
   first served. Waiting steps show as `queued`.
-- Verified by: `engine: admission queue is FIFO`, `engine: admission serves the furthest item first`
+- A stage marked `finishing: true` (short closing work, such as opening a pull request or merging)
+  may also use `limits.finishing_slots` extra slots (default 1), which other steps never take. So a
+  two-minute merge never waits hours behind builds that hold every normal slot.
+- Verified by: `engine: admission queue is FIFO`, `engine: admission serves the furthest item first`,
+  `engine: a finishing step uses the reserved slot`
 
 ### ENG-10 · Cancellation
 

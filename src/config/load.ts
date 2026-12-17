@@ -315,10 +315,11 @@ function build(raw0: Obj, ctx: Ctx): Workflow {
   const defaults = buildDefaults(ctx, defaultsRaw);
   const security = buildSecurity(ctx, raw.security);
   const limitsRaw = isObj(raw.limits) ? raw.limits : {};
-  keys(ctx, ['limits'], limitsRaw, ['max_running_sessions', 'max_live_coordinators']);
+  keys(ctx, ['limits'], limitsRaw, ['max_running_sessions', 'max_live_coordinators', 'finishing_slots']);
   const limits = {
     max_running_sessions: Number(limitsRaw.max_running_sessions ?? 4),
     max_live_coordinators: Number(limitsRaw.max_live_coordinators ?? 8),
+    finishing_slots: Number(limitsRaw.finishing_slots ?? 1),
   };
 
   const adapters: Workflow['adapters'] = {};
@@ -977,7 +978,7 @@ function buildStages(ctx: Ctx, v: unknown, actors: Record<string, ActorDef>, def
       ctx.err(p, 'E103', 'must be a mapping');
       return;
     }
-    keys(ctx, p, s, ['id', 'title', 'phase', 'description', 'progress', 'steps', 'gate', 'on', 'max_visits', 'on_exhausted', 'needs']);
+    keys(ctx, p, s, ['id', 'title', 'phase', 'description', 'progress', 'finishing', 'steps', 'gate', 'on', 'max_visits', 'on_exhausted', 'needs']);
     const id = str(ctx, [...p, 'id'], s.id, true);
     if (!id) return;
     if (out[id]) ctx.err([...p, 'id'], 'E112', `duplicate stage id '${id}'`);
@@ -1012,6 +1013,7 @@ function buildStages(ctx: Ctx, v: unknown, actors: Record<string, ActorDef>, def
       phase: str(ctx, [...p, 'phase'], s.phase) ?? title,
       description: str(ctx, [...p, 'description'], s.description),
       progress: progress === 'hide' ? 'hide' : 'show',
+      ...(s.finishing === true ? { finishing: true } : {}),
       steps,
       gate,
       on,

@@ -75,18 +75,24 @@ interface SubmitHandler {
 /** FIFO admission for agent sessions (ENG-9). */
 export class Admission {
   max: number;
+  /** extra slots only finishing steps may use, so a short merge never waits behind long builds (ENG-9) */
+  reserve: number;
   running = 0;
-  queue: { go: () => void; signal: AbortSignal; rank: number }[] = [];
-  constructor(max: number) {
+  queue: { go: () => void; signal: AbortSignal; rank: number; finishing: boolean }[] = [];
+  constructor(max: number, reserve = 0) {
     this.max = max;
+    this.reserve = reserve;
+  }
+  private fits(finishing: boolean) {
+    return this.running < this.max + (finishing ? this.reserve : 0);
   }
   /** rank: how far along the item is; a free slot goes to the furthest item first, then in order (ENG-9) */
-  acquire(signal: AbortSignal, onQueued: () => void, rank = 0): Promise<() => void> {
+  acquire(signal: AbortSignal, onQueued: () => void, rank = 0, finishing = false): Promise<() => void> {
     const release = () => {
       this.running--;
       this.pump();
     };
-    if (this.running < this.max && !this.queue.length) {
+    if (this.fits(finishing) && !this.queue.some((e) => this.fits(e.finishing) && e.rank >= rank)) {
       this.running++;
       return Promise.resolve(once(release));
     }
@@ -95,6 +101,7 @@ export class Admission {
       const entry = {
         signal,
         rank,
+        finishing,
         go: () => {
           this.running++;
           res(once(release));
@@ -115,9 +122,10 @@ export class Admission {
     });
   }
   pump() {
-    while (this.running < this.max && this.queue.length) {
-      let best = 0;
-      for (let i = 1; i < this.queue.length; i++) if (this.queue[i].rank > this.queue[best].rank) best = i;
+    for (;;) {
+      let best = -1;
+      for (let i = 0; i < this.queue.length; i++) if (this.fits(this.queue[i].finishing) && (best < 0 || this.queue[i].rank > this.queue[best].rank)) best = i;
+      if (best < 0) return;
       this.queue.splice(best, 1)[0].go();
     }
   }
@@ -195,6 +203,8 @@ export class Engine extends EventEmitter {
     this.latest = { id, wf: r.workflow };
     this.invalid = null;
     this.admission.max = r.workflow.limits.max_running_sessions;
+    this.admission.reserve = r.workflow.limits.finishing_slots;
+    this.admission.pump();
     this.admission.pump();
     this.changed();
     return { ok: true, version: id, diagnostics: r.diagnostics };
@@ -1024,6 +1034,7 @@ export class Engine extends EventEmitter {
         this.changed(item.id);
       },
       Math.max(0, route.indexOf(item.stage)),
+      !!stage.finishing,
     );
     try {
       this.store.patchStepRun(run.id, { status: 'running' });
