@@ -24,6 +24,7 @@ import { Hub, parseItemId, TOOL_DOCS, TOOLS_BY_ROLE } from '../engine/hub.ts';
 import { OpError, runOp, SECTION_TITLES, type OpAction, type Section } from '../engine/ops.ts';
 import { loadSource, parseLine } from '../engine/sources.ts';
 import { FINAL, type Item } from '../store.ts';
+import { codeCommit, staleNotice } from '../util/commit.ts';
 
 const UI_DIST = resolve(fileURLToPath(import.meta.url), '../../../ui/dist');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' };
@@ -40,6 +41,9 @@ export class WfServer {
   wss: WebSocketServer;
   token: string;
   port = 0;
+  /** CLI-7: the commit of the code this server started from. */
+  commit: string | null;
+  private codeNow = { at: 0, commit: null as string | null };
   private clients = new Set<WebSocket>();
   private changeTimer?: NodeJS.Timeout;
 
@@ -47,6 +51,7 @@ export class WfServer {
     this.e = e;
     this.hub = hub;
     this.token = o.token ?? keptToken(e.runDir) ?? randomBytes(18).toString('base64url');
+    this.commit = codeCommit();
     this.http = createServer((req, res) => void this.handle(req, res));
     this.wss = new WebSocketServer({ noServer: true });
     this.http.on('upgrade', (req, sock, head) => {
@@ -229,6 +234,7 @@ export class WfServer {
       ok: true,
       pid: process.pid,
       port: this.port,
+      commit: this.commit,
       home: e.home,
       mode: e.mode,
       workflow: e.latest ? { name: e.latest.wf.name, version: e.latest.id } : null,
@@ -282,10 +288,17 @@ export class WfServer {
     return {
       workflow: e.latest ? { name: e.latest.wf.name, version: e.latest.id, levels: e.latest.wf.autonomy.levels, level_notes: Object.fromEntries(Object.entries(e.latest.wf.autonomy.defs).map(([k, d]) => [k, d.description ?? ''])) } : null,
       invalid: e.invalid?.map(formatDiagnostic) ?? null,
+      stale: staleNotice(this.commit, this.checkout()),
       counts: { working: rows.filter((r) => r.section === 'agent_working').length },
       sections,
       your_move: sections[0].items.length,
     };
+  }
+
+  /** The checkout's commit now, looked up at most every 5 s. */
+  private checkout(): string | null {
+    if (Date.now() - this.codeNow.at > 5000) this.codeNow = { at: Date.now(), commit: codeCommit() };
+    return this.codeNow.commit;
   }
 
   detail(id: number) {

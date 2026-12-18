@@ -1,15 +1,30 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseLine } from '../src/engine/sources.ts';
+import { codeCommit, staleNotice } from '../src/util/commit.ts';
 import { formatAge } from '../src/util/duration.ts';
-import { tmpHome, until, wf } from './helpers.ts';
+import { boot, gitRepo, tmpHome, until, wf } from './helpers.ts';
 
 const WF = ['--disable-warning=ExperimentalWarning', 'src/cli/tcb.ts'];
 const run = (home: string, ...args: string[]) => spawnSync(process.execPath, [...WF, '--home', home, ...args], { encoding: 'utf8' });
+/** Like run, without blocking the event loop, for a server in this process. */
+const runAsync = (home: string, ...args: string[]) =>
+  new Promise<{ status: number | null; stdout: string; stderr: string }>((res) => {
+    const p = spawn(process.execPath, [...WF, '--home', home, ...args]);
+    let stdout = '';
+    let stderr = '';
+    p.stdout.on('data', (d) => {
+      stdout += d;
+    });
+    p.stderr.on('data', (d) => {
+      stderr += d;
+    });
+    p.on('close', (status) => res({ status, stdout, stderr }));
+  });
 
 test('cli: create line parses level, key and title', () => {
   const levels = ['a1', 'a2', 'a3', 'a4'];
@@ -269,4 +284,46 @@ stages: [{ id: a, steps: [{ id: x, actor: hold }] }]
   } finally {
     run(home, 'stop');
   }
+});
+
+test('cli: a copy without git shows no commit and no warning', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tcb-commit-'));
+  assert.equal(codeCommit(dir), null);
+  const repo = gitRepo(join(dir, 'repo'));
+  assert.match(codeCommit(repo) ?? '', /^[0-9a-f]{40}$/);
+  mkdirSync(join(repo, 'copy'));
+  assert.equal(codeCommit(join(repo, 'copy')), null, 'a folder inside another repo is not that repo');
+  assert.equal(staleNotice(null, 'b'.repeat(40)), null);
+  assert.equal(staleNotice('a'.repeat(40), null), null);
+  assert.equal(staleNotice('a'.repeat(40), 'a'.repeat(40)), null);
+  assert.equal(staleNotice('a'.repeat(40), 'b'.repeat(40)), 'the server runs aaaaaaa, the code is bbbbbbb: restart it (tcb stop && tcb start)');
+});
+
+test('cli: status, reload and validate say when the server runs older code', async (t) => {
+  const code = codeCommit();
+  if (!code) return t.skip('this copy of tcb has no git');
+  const b = await boot(tmpHome(wf('actors:\n  agent: { adapter: mock }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n')));
+  const home = b.e.home;
+  try {
+    assert.equal(b.srv.commit, code);
+    const fine = await runAsync(home, 'status');
+    assert.equal(fine.status, 0, fine.stderr);
+    assert.match(fine.stdout, new RegExp(`^commit: ${code}$`, 'm'));
+    assert.equal(fine.stderr, '');
+    assert.equal(b.srv.state().stale, null);
+
+    b.srv.commit = '0'.repeat(40);
+    const notice = `the server runs 0000000, the code is ${code.slice(0, 7)}: restart it (tcb stop && tcb start)`;
+    for (const cmd of ['status', 'reload', 'validate']) {
+      const r = await runAsync(home, cmd);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stderr, `tcb: ${notice}\n`, cmd);
+    }
+    assert.equal(b.srv.state().stale, notice);
+  } finally {
+    await b.close();
+  }
+  const offline = run(home, 'validate');
+  assert.equal(offline.status, 0);
+  assert.equal(offline.stderr, '', 'validate without a server says nothing');
 });
