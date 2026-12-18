@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { OpError, permissionAsk, runOp, sectionOf } from '../src/engine/ops.ts';
+import { OpError, permissionAsk, runOp, sectionOf, upgradeAll } from '../src/engine/ops.ts';
 import { boot, stagesOf, tmpHome, until, wf } from './helpers.ts';
 
 const BASE = wf(`actors:
@@ -284,6 +284,44 @@ stages:
     // the page shows the same reason, and tcb never answered the prompt
     assert.equal(b.srv.row(b.e.mustItem(it.id)).reason, 'build waits for a permission: use /…/node_modules outside the workspace');
     assert.equal(b.e.sessions.get(b.store.activeStepRuns(it.id)[0].session_id as string)?.lastInputAt, 0);
+  } finally {
+    await b.close();
+  }
+});
+
+test('ops: upgrade all moves every active item and says why not for the rest', async () => {
+  const home = tmpHome(BASE);
+  const b = await boot(home);
+  try {
+    const old = b.e.create({ title: 'old flow' });
+    const gone = b.e.create({ title: 'stage removed' });
+    const closed = b.e.create({ title: 'finished' });
+    await until(() => b.store.activeStepRuns(old.id).length && b.store.activeStepRuns(closed.id).length);
+    await runOp(b.e, gone.id, { action: 'goto', args: ['b'], reason: 'r' });
+    await until(() => b.store.openDecisions(gone.id).some((d) => d.kind === 'approval'));
+    await runOp(b.e, closed.id, { action: 'cancel', args: [], reason: 'r' });
+    await until(() => b.e.mustItem(closed.id).status === 'cancelled');
+    writeFileSync(
+      join(home, 'workflow.yaml'),
+      BASE.replace('hold: { run: "sleep 30" }', 'hold: { run: "sleep 31" }').replace(/^ {2}- \{ id: b,.*\n/m, ''),
+    );
+    assert.equal(b.e.reload().ok, true);
+    const fresh = b.e.create({ title: 'new flow' });
+    await assert.rejects(upgradeAll(b.e, ' '), /needs a reason/);
+    const rows = await upgradeAll(b.e, 'flow fixed');
+    assert.deepEqual(
+      rows.map((r) => [r.item, r.result]),
+      [
+        [`WI-${old.id}`, 'upgraded'],
+        [`WI-${gone.id}`, 'refused'],
+        [`WI-${fresh.id}`, 'latest'],
+      ],
+    );
+    assert.match(rows[1].detail, /^not upgraded: the latest flow has no main\/b/);
+    assert.equal(b.e.mustItem(old.id).version_id, b.e.latest?.id);
+    assert.notEqual(b.e.mustItem(gone.id).version_id, b.e.latest?.id);
+    assert.notEqual(b.e.mustItem(closed.id).version_id, b.e.latest?.id);
+    assert.ok(b.store.events(old.id, 0).some((ev) => ev.type === 'op' && (ev.data as { action: string }).action === 'upgrade'));
   } finally {
     await b.close();
   }
