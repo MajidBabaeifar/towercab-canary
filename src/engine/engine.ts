@@ -14,7 +14,7 @@ import { FINAL, type Decision, type Item, type SessionRow, type StepRun, type St
 import type { Clock } from '../util/clock.ts';
 import { baseRef, isCached, resolveRepo, syncRepo } from '../repos.ts';
 import { branchName, createWorkspace, diff, git, headCommit, isGitRepo, mergeBase, noPushEnv, removeWorkspace } from '../workspace.ts';
-import { computeName, exprEnv, itemView, renderTemplate, resolveRef } from './context.ts';
+import { computeName, exprEnv, fillReason, itemView, renderTemplate, resolveRef } from './context.ts';
 import { Poller } from './poller.ts';
 
 const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as new (o: object) => {
@@ -282,7 +282,11 @@ export class Engine extends EventEmitter {
       }
     }
     if (!autonomy && source.autonomy_from?.field && fields[source.autonomy_from.field] !== undefined) autonomy = String(fields[source.autonomy_from.field]);
-    if (!autonomy && source.require_autonomy) throw new Error(source.accept_reason ?? `refused: ${sourceId} items need an autonomy level`);
+    // CLI-5: the reason may name the ticket's own fields; a ticket without them gets the fixed sentence
+    const refuse = (fallback: string, view: Record<string, unknown>) =>
+      new Error(`refused: ${(source.accept_reason !== undefined && fillReason(source.accept_reason, view)) || fallback}`);
+    if (!autonomy && source.require_autonomy)
+      throw refuse(`${sourceId} items need an autonomy level`, { ...fields, key: input.key ?? null, title: input.title, labels, source: sourceId });
     autonomy ??= wf.autonomy.default;
     if (!wf.autonomy.levels.includes(autonomy)) throw new Error(`unknown autonomy level '${autonomy}' (levels: ${wf.autonomy.levels.join(', ')})`);
     const now = this.now();
@@ -320,7 +324,7 @@ export class Engine extends EventEmitter {
       updated_at: now,
     };
     if (source.accept && !evalExpr(source.accept, exprEnv(this.store, wf, draft, this.mode)))
-      throw new Error(`refused: ${source.accept_reason ?? `does not match ${sourceId}.accept`}`);
+      throw refuse(`does not match ${sourceId}.accept`, itemView(draft));
     const route = this.routeFor(wf, draft, input.workflow ?? source.workflow);
     const first = wf.workflows.find((w) => w.id === route)?.stages[0] as string;
     const { id: _drop, rev: _rev, ...row } = { ...draft, route, stage: first, name: computeName(wf, draft) };

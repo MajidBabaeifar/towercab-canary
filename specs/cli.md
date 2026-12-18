@@ -52,6 +52,22 @@ A plain Claude Code session can learn to drive tcb without extra setup.
   machine can use it.
 - Verified by: `cli: skill install writes the guide as a Claude Code skill`
 
+### CLI-5 · A ticket's own refusal reason
+
+`tcb load` says, next to each ticket it refused, why that ticket was refused.
+
+- A source's `accept_reason` may name fields of the ticket as `{item.<field>}` (for example
+  `accept_reason: "{item.refuse_reason}"`, quoted because YAML reads a bare `{...}` as a mapping), so
+  the flow's plugin can put a reason on each ticket it returns. tcb only fills the template; the
+  reasons come from the plugin. The same reason is used when `require_autonomy` refuses a ticket.
+- An `accept_reason` that names no field is a fixed sentence, used as written for every ticket, as
+  before. With no `accept_reason`, or when a field it names is missing or empty on the ticket, the
+  reason is tcb's own: `does not match <source>.accept`, or `<source> items need an autonomy level`
+  for `require_autonomy`.
+- `tcb load` prints `refused <ref>: <reason>` for each refused ticket; `--json` returns them in
+  `refused: [{ref, reason}]`.
+- Verified by: `sources: a refused ticket gives its own reason`, `cli: load prints why each ticket was refused`
+
 ### CLI-8 · A doctor for the machine
 
 `tcb doctor` tells you, before you start items, whether this machine can run them, and what to do

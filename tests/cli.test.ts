@@ -214,3 +214,30 @@ test('cli: doctor says what to do and exits 1 when a check fails', () => {
   assert.match(bad.stdout, /^warn\s+gh\s+not signed in to github\.com \(this flow names no GitHub repository\)/m);
   assert.match(bad.stdout, /^FAIL\s+flow\s+.* → fix it; `tcb validate` lists every problem$/m);
 });
+
+test('cli: load prints why each ticket was refused', () => {
+  const home = tmpHome(
+    `version: 2
+name: t
+sources:
+  manual: { kind: manual }
+  fx: { kind: mock, path: fx.yaml, accept: "item.state == 'ready'", accept_reason: "{item.refuse_reason}" }
+actors:
+  agent: { adapter: mock }
+  hold: { run: "sleep 30" }
+defaults: { session: { context: fresh }, workspace: none }
+coordinator: { actor: agent }
+stages: [{ id: a, steps: [{ id: x, actor: hold }] }]
+`,
+    { 'fx.yaml': '- { ref: T-1, title: one, state: parked, refuse_reason: the intent is parked }\n- { ref: T-2, title: two, state: waiting, refuse_reason: waits for T-9 }\n- { ref: T-3, title: three, state: draft }\n' },
+  );
+  const s = run(home, 'start', '--port', '0', '--adapter-override', '*=mock');
+  assert.equal(s.status, 0, s.stderr);
+  try {
+    const l = run(home, 'load', 'fx');
+    assert.equal(l.status, 0, l.stderr);
+    assert.equal(l.stdout.trim(), ['created 0, refused 3, skipped 0', '  refused T-1: the intent is parked', '  refused T-2: waits for T-9', '  refused T-3: does not match fx.accept'].join('\n'));
+  } finally {
+    run(home, 'stop');
+  }
+});

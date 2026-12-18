@@ -169,3 +169,22 @@ export function load(_o, ctx) {
     await b.close();
   }
 });
+
+test('sources: a refused ticket gives its own reason', async () => {
+  const yaml = YAML.replace('accept_reason: only ready items', `accept_reason: "not ready: {item.refuse_reason}"`);
+  const files = {
+    'fx/1.yaml': '- { ref: T-1, title: first, state: ready, level: a2 }\n- { ref: T-2, title: second, state: parked, level: a2, refuse_reason: it is parked }\n- { ref: T-3, title: third, state: draft, level: a2 }\n- { ref: T-4, title: fourth, state: ready, refuse_reason: no level yet }\n',
+  };
+  const b = await boot(tmpHome(yaml, files), { hub: false });
+  try {
+    const r = await loadSource(b.e, 'fx');
+    assert.deepEqual(r.created.map((c) => c.name), ['first (T-1)']);
+    assert.deepEqual(r.refused, [
+      { ref: 'T-2', reason: 'not ready: it is parked' },
+      { ref: 'T-3', reason: 'does not match fx.accept' },
+      { ref: 'T-4', reason: 'not ready: no level yet' },
+    ]);
+  } finally {
+    await b.close();
+  }
+});

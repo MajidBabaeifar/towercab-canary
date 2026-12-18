@@ -57,7 +57,7 @@ A source is where items come from.
   `accept_reason`, `defaults` (repo, base_branch, priority, labels), `branch` (default
   `tcb/{id}-{slug}`), `actor_overrides` (`<actor>|'*': mock`), `workflow` (forces a route), `poll`
   (a duration of at least `PT1M`; mock and plugin only: tcb loads from the source on that schedule,
-  ENG-21).
+  ENG-21). `accept_reason` may name the ticket's own fields as `{item.<field>}` (CLI-5).
 - Verified by: `sources: mock source loads fixtures`, `sources: accept refuses with the reason`,
   `sources: autonomy from a label`
 

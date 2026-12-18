@@ -117,3 +117,17 @@ export function renderTemplate(text: string, env: ExprEnv): string {
     return typeof v === 'object' ? JSON.stringify(v, null, 2) : String(v);
   });
 }
+
+/** CLI-5: fill `{item.<field>}` in a source's `accept_reason` from the ticket; undefined when a named field is empty. */
+export function fillReason(template: string, view: Record<string, unknown>): string | undefined {
+  let missing = false;
+  const text = template.replace(/(?<!\{)\{\s*item\.([\w.@-]+)\s*\}(?!\})/g, (_, ref: string) => {
+    const v = dig(view, ref.split('.'));
+    if (v === undefined || v === null || (typeof v === 'string' && !v.trim())) {
+      missing = true;
+      return '';
+    }
+    return Array.isArray(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  });
+  return missing ? undefined : text.trim() || undefined;
+}
