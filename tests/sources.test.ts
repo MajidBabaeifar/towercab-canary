@@ -46,6 +46,19 @@ test('sources: mock source loads fixtures', async () => {
   }
 });
 
+test('sources: a finished ticket is not loaded again', async () => {
+  const b = await boot(tmpHome(YAML, FILES), { hub: false });
+  try {
+    const r = await loadSource(b.e, 'fx');
+    b.e.finish(r.created[0].id, 'done', 'test');
+    const again = await loadSource(b.e, 'fx');
+    assert.equal(again.created.length, 0);
+    assert.deepEqual(again.skipped.map((s) => s.ref).sort(), ['T-1', 'T-2']);
+  } finally {
+    await b.close();
+  }
+});
+
 test('sources: accept refuses with the reason', async () => {
   const b = await boot(tmpHome(YAML, FILES), { hub: false });
   try {
@@ -103,13 +116,13 @@ test('sources: a polling source picks up new tickets on its own', async () => {
     const it = b.store.items().find((i) => i.source_ref === 'T-5');
     assert.equal(it?.autonomy, 'a2');
     assert.deepEqual(it?.labels, ['from-fx']);
-    // a cancelled item does not come back on the next poll, but tcb load still takes it
+    // a cancelled item does not come back on the next poll, nor on tcb load (reopen it instead)
     const t1 = b.store.items().find((i) => i.source_ref === 'T-1');
     await runOp(b.e, t1?.id as number, { action: 'cancel', reason: 'not now' });
     await polls(b, 'fx', 2);
     assert.equal(b.store.items().filter((i) => i.source_ref === 'T-1').length, 1);
     const r = await loadSource(b.e, 'fx');
-    assert.deepEqual(r.created.map((c) => c.name), ['first (T-1)']);
+    assert.deepEqual(r.created, []);
     const view = b.e.poller.view();
     assert.deepEqual(view.map((p) => [p.source, p.every, p.error]), [['fx', 'PT1M', null]]);
   } finally {

@@ -53,7 +53,8 @@ export async function loadSource(e: Engine, sourceId: string, opts: { repo?: str
       report.skipped.push({ ref, reason: 'already open' });
       continue;
     }
-    if (opts.poll && e.store.itemForRef(sourceId, ref)) {
+    // a ticket whose item finished is not loaded again (reopen that item to redo it)
+    if (e.store.itemForRef(sourceId, ref)) {
       report.skipped.push({ ref, reason: 'had an item' });
       continue;
     }
