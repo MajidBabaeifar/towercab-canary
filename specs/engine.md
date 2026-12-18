@@ -133,7 +133,7 @@ Every item sits in exactly one section that says who has to act.
   💤 Waiting: a person-side poll, or queued. ✅ Done: done, dropped or cancelled.
   Each row has a short reason that does not repeat the stage: `waits for your approval (G1)`,
   `Build asks: which VAT table?`, `verify hit its visit cap`, `make running`, `coordinator waits for
-  a permission`.
+  a permission: run git status --short | head; ls… (shell operators)` (ENG-22).
 - Verified by: `sections: one section per item with a reason`
 
 ### ENG-15 · Operator actions
@@ -225,6 +225,28 @@ background, without anyone running `tcb load`.
 - Verified by: `sources: a polling source picks up new tickets on its own`,
   `sources: a poll notes only new refusals`, `sources: a failing poll is noted and retried`,
   `workflow: poll must be at least a minute`
+
+### ENG-22 · The question in the reason
+
+When an agent waits at a permission prompt, its item's reason says what the agent asks for, so the
+person knows without opening the terminal.
+
+- tcb keeps a headless copy of every live terminal (`Live.screen()` in `src/sessions.ts`) and reads
+  Claude Code's prompt box from it: from the solid rule above it to the `Do you want to …` line, split
+  by its dashed rules into the tool (`Bash command`, `Read file`, …) with its description, the command
+  or path, and why it asks. The reason becomes `<step> waits for a permission: <ask>` (or
+  `coordinator waits for a permission: <ask>`), and the page shows the same reason in the row and the
+  item's "waits for you" box. The short forms:
+  - a path outside the workspace: `read /…/SKILL.md outside the workspace` (`edit` for an edit,
+    `use` for a command), naming the last part of the path that is outside;
+  - a command with shell operators or a variable Claude can't check: `run <command, up to 48
+    characters> (shell operators)` or `(a variable it can't check)`; any other command: `run <command>`;
+  - an edit or new file: `edit a.ts`, `create a.ts`, from the question itself; the folder trust
+    prompt: `trust this folder`; another tool: its name and first line.
+- When no prompt box can be read (another adapter, or a screen tcb does not recognise), the reason
+  stays `<step> waits for a permission`. tcb only reads the screen; it never answers the prompt.
+- Verified by: `sections: a permission prompt says what it asks`,
+  `sections: a step waiting at a permission prompt names it in its reason`
 
 ## Out of scope
 

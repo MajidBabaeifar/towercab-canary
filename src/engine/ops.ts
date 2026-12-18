@@ -279,7 +279,7 @@ export function sectionOf(e: Engine, item: Item, coordinatorDown = false): { sec
     const step = wf.stages[r.stage]?.steps.find((x) => x.id === r.step);
     if (step?.session?.talk === 'required' && !s?.last_input_at && r.status === 'running') return { section: 'your_move', reason: `talk to ${r.step}` };
     const patterns = (s?.flags.prompt_patterns as string[] | undefined) ?? [];
-    if (live && waitsForPerson(live.tail, patterns)) return { section: 'your_move', reason: `${r.step} waits for a permission` };
+    if (live && waitsForPerson(live.tail, patterns)) return { section: 'your_move', reason: withAsk(`${r.step} waits for a permission`, live.screen()) };
     const idle = e.clock.ms(step?.idle_timeout ?? e.global().defaults.idle_timeout);
     if (live && r.status === 'running' && step?.kind === 'agent' && e.now() - live.lastOutputAt > idle) return { section: 'your_move', reason: `${r.step} seems idle` };
   }
@@ -288,7 +288,7 @@ export function sectionOf(e: Engine, item: Item, coordinatorDown = false): { sec
   const coordLive = coord ? e.sessions.get(coord.id) : undefined;
   const coordPatterns = (coord?.flags.prompt_patterns as string[] | undefined) ?? [];
   if (coordLive && waitsForPerson(coordLive.tail, coordPatterns))
-    return { section: 'your_move', reason: 'coordinator waits for a permission' };
+    return { section: 'your_move', reason: withAsk('coordinator waits for a permission', coordLive.screen()) };
   const wait = pick('wait');
   if (wait) return wait.data.on === 'person' ? { section: 'waiting', reason: `waits for ${wait.ref}` } : { section: 'agent_working', reason: `polling ${wait.ref}${wait.data.last ? ` · last said: ${wait.data.last}` : ''}` };
   const queued = runs.find((r) => r.status === 'queued');
@@ -326,4 +326,50 @@ export function decisionWhy(e: Engine, item: Item): string {
   if (!c.fromTitle) return c.reason || 'needs your decision';
   if (c.outcome === 'question') return `${c.fromTitle} asks${text}`;
   return `${c.fromTitle} ended with ${c.outcome}${text}`;
+}
+
+function withAsk(reason: string, screen: string[]): string {
+  const ask = permissionAsk(screen);
+  return ask ? `${reason}: ${ask}` : reason;
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+const shortPath = (p: string) => (p.split('/').filter(Boolean).length > 2 ? `/…/${p.split('/').filter(Boolean).at(-1)}` : p);
+
+/** A short form of what a Claude Code permission prompt on screen asks (ENG-22), or null when none
+ * is shown. Read only: the prompt is never answered. The box runs from a solid rule to the question;
+ * dashed rules split it into header (tool, description), content (the command or path) and why. */
+export function permissionAsk(screen: string[]): string | null {
+  const lines = screen.map((l) => l.trimEnd());
+  const q = lines.findLastIndex((l) => /^\s*Do you want to /.test(l));
+  if (q < 0) return lines.some((l) => /trust the files in this folder|project you created or one you trust/i.test(l)) ? 'trust this folder' : null;
+  let start = q;
+  while (start > 0 && !/^\s*─{10,}/.test(lines[start - 1])) start--;
+  if (start === 0) return null; // the top of the box is off screen
+  const parts: string[][] = [[]];
+  for (const l of lines.slice(start, q)) {
+    if (/^\s*╌{10,}/.test(l)) parts.push([]);
+    else if (l.trim() && !/^\s*Tip:/.test(l)) parts.at(-1)?.push(l.replace(/^\s*│/, '').trim());
+  }
+  const [head = [], content = [], why = []] = parts;
+  const tool = (head[0] ?? '').replace(/\s*·.*$/, '').trim();
+  const kind = /^bash/i.test(tool) ? 'run' : /^read/i.test(tool) ? 'read' : /^(edit|write|create)/i.test(tool) ? 'edit' : '';
+  // the description and the why, not the command, which may name anything
+  const note = [...head.slice(1), ...why].join(' ').replace(/\s+/g, ' ');
+  const question = lines[q].trim().replace(/\?$/, '');
+  const edit = /^Do you want to (make this edit to|create|overwrite) (.+)$/i.exec(question);
+  if (edit) return `${edit[1] === 'make this edit to' ? 'edit' : edit[1].toLowerCase()} ${edit[2]}`;
+  // the outside path is the last one named before "outside"
+  const outside = note.match(/^(.*?)\boutside\b/i)?.[1].match(/\/[^\s,()]+/g)?.at(-1);
+  if (outside) return `${kind === 'run' || !kind ? 'use' : kind} ${shortPath(outside.replace(/[.,]$/, ''))} outside the workspace`;
+  const body = content.join(' ').replace(/\s+/g, ' ');
+  if (kind === 'run') {
+    const cmd = body ? `run ${clip(body, 48)}` : 'run a command';
+    if (/shell operators/i.test(note)) return `${cmd} (shell operators)`;
+    if (/variable/i.test(note)) return `${cmd} (a variable it can't check)`;
+    return cmd;
+  }
+  if (kind === 'read') return `read ${clip(body.replace(/^Read\((.*)\)$/, '$1'), 60)}`;
+  if (!tool) return null;
+  return clip(body ? `${tool.toLowerCase()}: ${body}` : tool.toLowerCase(), 70);
 }
