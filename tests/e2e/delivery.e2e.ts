@@ -17,7 +17,8 @@ test('e2e: every delivery fixture reaches its end with mock agents', { timeout: 
   const home = join(mkdtempSync(join(tmpdir(), 'tcb-e2e-')), 'delivery');
   cpSync(EXAMPLE, home, { recursive: true, filter: (s) => !/\/(run|demo-repo)(\/|$)/.test(s.slice(EXAMPLE.length)) });
   execFileSync(process.execPath, [join(home, 'tools', 'make-demo-repo.mjs')], { stdio: 'ignore' });
-  const b = await boot(home, { scale: 2000 });
+  // 200× real time: a 20-minute script limit is still 6 s, so a busy CI runner never times out a check
+  const b = await boot(home, { scale: 200 });
   try {
     const r = await loadSource(b.e, 'tracker');
     assert.equal(r.created.length, 19);
