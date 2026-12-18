@@ -290,7 +290,7 @@ export function sectionOf(e: Engine, item: Item, coordinatorDown = false): { sec
   if (coordLive && waitsForPerson(coordLive.tail, coordPatterns))
     return { section: 'your_move', reason: 'coordinator waits for a permission' };
   const wait = pick('wait');
-  if (wait) return wait.data.on === 'person' ? { section: 'waiting', reason: `waits for ${wait.ref}` } : { section: 'agent_working', reason: `polling ${wait.ref}` };
+  if (wait) return wait.data.on === 'person' ? { section: 'waiting', reason: `waits for ${wait.ref}` } : { section: 'agent_working', reason: `polling ${wait.ref}${wait.data.last ? ` · last said: ${wait.data.last}` : ''}` };
   const queued = runs.find((r) => r.status === 'queued');
   if (queued) return { section: 'waiting', reason: `${queued.step} queued for a session slot` };
   const running = runs.find((r) => r.status === 'running');

@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Admission } from '../src/engine/engine.ts';
+import { sectionOf } from '../src/engine/ops.ts';
 import { runOp } from '../src/engine/ops.ts';
 import { boot, gitRepo, stagesOf, tmpHome, until, wf } from './helpers.ts';
 
@@ -391,6 +392,7 @@ test('engine: wait polls until an outcome', async () => {
     await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'wait'));
     await new Promise((r) => setTimeout(r, 80));
     assert.equal(b.e.mustItem(it.id).status, 'active');
+    await until(() => sectionOf(b.e, b.e.mustItem(it.id)).reason === 'polling w · last said: not-yet');
     writeFileSync(join(home, 'flag'), 'go\n');
     await until(() => b.e.mustItem(it.id).status === 'done');
   } finally {
