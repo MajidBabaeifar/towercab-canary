@@ -1251,6 +1251,13 @@ export class Engine extends EventEmitter {
         const r = await this.runCommand(item, 'wait', step.id, this.argvOf(w.until, item), this.baseEnv(item, '', false), this.clock.ms('PT10M'), ac.signal, run);
         const out = lastLines(r.tail, 1).trim();
         if (r.code === 0 && w.outcomes.includes(out)) return out;
+        // what the poll last said, shown with the item, so an outcome the step doesn't know is easy to spot
+        const said = r.code === 0 ? out.slice(0, 80) : `exit ${r.code}`;
+        const cur = this.store.decision(d.id);
+        if (cur && cur.status === 'open' && cur.data.last !== said) {
+          this.store.patchDecision(d.id, { data: { ...cur.data, last: said } });
+          this.changed(item.id);
+        }
         if (r.code !== 0 && ++failures > step.retry && step.retry > 0) throw new Error(`poll failed ${failures} times`);
         const wait = this.clock.ms(w.every);
         await this.clock.sleep(due ? Math.min(wait, Math.max(0, due - this.now())) : wait, ac.signal);
