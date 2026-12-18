@@ -21,7 +21,8 @@ The page is a resizable sidebar on the left and, on the right, a one-line header
 The sidebar lists items by section, and each row says where the item is and why.
 
 - Four sections with counts; Done collapsed. Your move and the working sections are sorted oldest
-  first (time in the current stage), Done newest first.
+  first (time in the current stage), Done newest first. Done leaves out items cancelled or dropped
+  more than a day ago until you click `show older` (CLI-13).
 - A row has two lines and a thin progress strip: (1) state glyph, the item's key in mono, its
   title, time in the stage; (2) the stage title, `n/max` when the stage was entered more than once,
   then the reason. The stage is never part of the name.

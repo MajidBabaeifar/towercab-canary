@@ -363,3 +363,34 @@ stages:
     run(home, 'stop');
   }
 });
+
+test('cli: items --all shows older cancelled items', async () => {
+  const home = tmpHome(wf(`actors:\n  agent: { adapter: mock }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n`));
+  const b = await boot(home);
+  // the server runs in this process, so the CLI must not block it
+  const cli = (...args: string[]) =>
+    new Promise<string>((res, rej) => {
+      const p = spawn(process.execPath, [...WF, '--home', home, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      let err = '';
+      p.stdout.on('data', (d) => (out += d));
+      p.stderr.on('data', (d) => (err += d));
+      p.on('close', (code) => (code === 0 ? res(out) : rej(new Error(`exit ${code}: ${err}`))));
+    });
+  try {
+    const keep = b.e.create({ title: 'still matters' });
+    const dup = b.e.create({ title: 'a duplicate' });
+    b.e.finish(dup.id, 'cancelled', 'duplicate');
+    b.hub.section(b.e.mustItem(dup.id));
+    b.store.setItemSection(dup.id, 'done', Date.now() - 25 * 3600_000);
+    const shown = await cli('items');
+    assert.match(shown, new RegExp(`WI-${keep.id} `));
+    assert.doesNotMatch(shown, /a duplicate/);
+    const all = await cli('items', '--all');
+    assert.match(all, /a duplicate/);
+    const json = JSON.parse(await cli('--json', 'items', '--all')) as { key: string; old: boolean }[];
+    assert.equal(json.find((r) => r.key === `WI-${dup.id}`)?.old, true);
+  } finally {
+    await b.close();
+  }
+});

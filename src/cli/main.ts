@@ -65,7 +65,7 @@ const HELP = `tcb [--home dir] [--json] <command>
   validate [--workflow f]
   doctor [--workflow f]                                   (is this machine ready? changes nothing)
   reload | status
-  items [--section s] [--stage s] [--status s]
+  items [--section s] [--stage s] [--status s] [--all]    (--all: also items cancelled over a day ago)
   show <item>
   create --title T [--key K] [--autonomy a2] [--label l] [--repo p] [--workflow w] [--source s]
   create --line "a3 KEY title"
@@ -368,7 +368,7 @@ export async function main(argv: string[]): Promise<number> {
       const key = rest[0] ? itemRef(rest[0]) : null;
       const t0 = Date.now();
       for (;;) {
-        const rows = (await api(home, 'GET', '/api/items')) as Row[];
+        const rows = (await api(home, 'GET', '/api/items?all=1')) as Row[];
         const hit = rows.filter((r) => (!key || r.key === key) && matches(r, what));
         if (key && !rows.some((r) => r.key === key)) throw new ServerError(`no item ${key}`);
         if (hit.length) {
@@ -411,6 +411,7 @@ export async function main(argv: string[]): Promise<number> {
     case 'items': {
       const qs = new URLSearchParams();
       for (const k of ['section', 'stage', 'status']) if (a.flags[k]) qs.set(k, String(a.flags[k]));
+      if (a.flags.all) qs.set('all', '1');
       const rows = (await api(home, 'GET', `/api/items?${qs}`)) as { key: string; name: string; autonomy: string; section: string; section_since: number; stage: string; reason: string; progress: { state: string; gate: boolean }[] }[];
       const now = Date.now();
       print(a, rows, () => rows.map((r) => `${r.key.padEnd(6)} ${bar(r.progress).padEnd(14)} ${r.autonomy.padEnd(3)} ${r.section.padEnd(13)} ${formatAge(now - r.section_since).padEnd(7)} ${r.name}  — ${r.reason}`).join('\n') || '(no items)');

@@ -21,7 +21,7 @@ Every command shares the same global options and exit codes.
 The CLI covers serving, checking, listing, creating, attaching and deciding.
 
 - `serve [--port] [--open] [--time-scale f] [--adapter-override a=mock] [--workflow f]`,
-  `validate [--workflow f]`, `doctor [--workflow f]` (CLI-8), `reload`, `status`, `items [--section] [--stage] [--status]`,
+  `validate [--workflow f]`, `doctor [--workflow f]` (CLI-8), `reload`, `status`, `items [--section] [--stage] [--status] [--all]` (CLI-13),
   `show <item>`, `create --title T [...]` / `create --line "a3 KEY title"`, `load <source> [--repo name]` (CLI-6),
   `attach <item|session> [--child step] [--ro]` (Ctrl-] detaches),
   `send <target> "text" [--child step] [--no-submit]`, `approve`, `reject --comment`,
@@ -175,3 +175,20 @@ item by item, what happened.
   answers 400.
 - Verified by: `ops: upgrade all moves every active item and says why not for the rest`,
   `cli: op --all upgrade prints one line per item`
+
+### CLI-13 · Cancelled items out of the way
+
+`tcb items` leaves out items that were cancelled or dropped more than a day ago, so they don't sit
+between the items that still matter; `tcb items --all` shows them. The sidebar's Done section does
+the same, with a "show older" link. Nothing is deleted.
+
+- An item is *older* when its status is `cancelled` or `dropped` and it has been in the Done section
+  (`section_since`, CLI-9) for more than 24 hours. Items finished as `done` always show.
+- `GET /api/items` leaves older items out unless the query has `all=1` or a `status` filter (asking
+  for `--status cancelled` is asking for them). `tcb items --all` sends `all=1`; `tcb wait` always
+  does, so it still finds an older item by its key. Each row carries `old: true|false`.
+- `GET /api/state` keeps every item in the Done section, each with `old`. The sidebar hides the older
+  ones, counts only the shown ones, and ends the section with `show older (n)`; clicking it shows them
+  and turns the link into `hide older`.
+- Verified by: `api: items leaves out cancelled items older than a day unless asked`,
+  `cli: items --all shows older cancelled items`, `manual: show older in the sidebar's Done section`
