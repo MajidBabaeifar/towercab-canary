@@ -112,6 +112,35 @@ stages:
   assert.equal(run(home, 'status').status, 3);
 });
 
+test('cli: restart starts the server again on the same port with the same options', () => {
+  const home = tmpHome(
+    wf(`actors:
+  agent: { adapter: mock }
+stages:
+  - { id: review, gate: [{ approval: { id: G3 } }] }
+`),
+  );
+  assert.equal(run(home, 'restart').status, 3);
+  const s = run(home, '--json', 'start', '--port', '0', '--adapter-override', '*=mock', '--time-scale', '1000');
+  assert.equal(s.status, 0, s.stderr);
+  try {
+    const before = JSON.parse(readFileSync(join(home, 'run', 'server.json'), 'utf8'));
+    assert.deepEqual(before.args, ['--time-scale', '1000', '--adapter-override', '*=mock']);
+    assert.equal(run(home, 'create', '--title', 'kept').status, 0);
+    const r = run(home, '--json', 'restart');
+    assert.equal(r.status, 0, r.stderr);
+    const after = JSON.parse(readFileSync(join(home, 'run', 'server.json'), 'utf8'));
+    assert.equal(after.port, before.port);
+    assert.notEqual(after.pid, before.pid);
+    assert.deepEqual(after.args, before.args);
+    assert.equal(JSON.parse(r.stdout).url, JSON.parse(s.stdout).url);
+    const w = run(home, 'wait', 'WI-1', '--for', 'your_move', '--timeout', 'PT10S', '--every', '100');
+    assert.equal(w.status, 0, w.stderr);
+  } finally {
+    run(home, 'stop');
+  }
+});
+
 test("cli: screen prints a session's terminal as text", () => {
   const home = tmpHome(
     wf(`actors:

@@ -75,6 +75,14 @@ export async function stopServer(home: string, timeoutMs = 20_000): Promise<bool
   throw new Error(`the server (pid ${s.pid}) did not stop within ${Math.round(timeoutMs / 1000)}s`);
 }
 
+/** `tcb restart` (CLI-11): stop the server and start it again on its port with the options it was started with; null when none runs. */
+export async function restartServer(home: string): Promise<ServerInfo | null> {
+  if (!(await runningServer(home))) return null;
+  const { port, args = [] } = JSON.parse(readFileSync(join(home, 'run', 'server.json'), 'utf8')) as { port: number; args?: string[] };
+  await stopServer(home);
+  return startServer(home, ['--port', String(port), ...args]);
+}
+
 export type WaitFor = 'your_move' | 'done' | 'blocked';
 export interface Row {
   key: string;
@@ -112,7 +120,8 @@ the tcb home, and \`--json\` for machine-readable output.
 
 ## Seeing what is going on
 
-- \`tcb start\` starts the server in the background if none runs (\`tcb stop\` stops it).
+- \`tcb start\` starts the server in the background if none runs (\`tcb stop\` stops it; \`tcb restart\`
+  starts it again on the same port with the same options).
 - \`tcb items\` lists every item with its autonomy level (a1..a4), section (your_move, agent_working,
   waiting, done), how long it has been in that section, and a reason. \`tcb items --section your_move\`
   shows only what waits for the person.

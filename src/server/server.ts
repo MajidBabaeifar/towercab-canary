@@ -68,7 +68,8 @@ export class WfServer {
     });
   }
 
-  async listen(port: number): Promise<number> {
+  /** `args`: the serve options besides the port, kept in server.json so `tcb restart` can reuse them (CLI-11). */
+  async listen(port: number, args: string[] = []): Promise<number> {
     await new Promise<void>((res, rej) => {
       this.http.once('error', rej);
       this.http.listen(port, '127.0.0.1', () => res());
@@ -77,7 +78,7 @@ export class WfServer {
     this.e.url = () => `http://127.0.0.1:${this.port}`;
     this.e.token = this.token;
     this.e.writeToken(this.token);
-    writeFileSync(join(this.e.runDir, 'server.json'), JSON.stringify({ port: this.port, pid: process.pid }), { mode: 0o600 });
+    writeFileSync(join(this.e.runDir, 'server.json'), JSON.stringify({ port: this.port, pid: process.pid, args }), { mode: 0o600 });
     return this.port;
   }
 
