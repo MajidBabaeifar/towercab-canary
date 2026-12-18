@@ -26,6 +26,7 @@ type Row = {
   reason: string;
   progress: Progress[];
   rev: number;
+  old: boolean;
 };
 type SessionView = {
   id: string;
@@ -633,6 +634,7 @@ function App() {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [width, setWidth] = useState(Number(localStorage.getItem('tcb.sidebar') ?? 360));
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ done: true });
+  const [showOlder, setShowOlder] = useState(false);
   const [line, setLine] = useState('');
   const [createErr, setCreateErr] = useState('');
   const [now, setNow] = useState(Date.now());
@@ -687,7 +689,9 @@ function App() {
     }
   }, [state]);
 
-  const rows = useMemo(() => (state?.sections ?? []).flatMap((s) => (collapsed[s.id] ? [] : s.items)), [state, collapsed]);
+  // items cancelled or dropped over a day ago stay out of the way until asked for (CLI-13)
+  const shown = useCallback((s: State['sections'][number]) => (showOlder ? s.items : s.items.filter((r) => !r.old)), [showOlder]);
+  const rows = useMemo(() => (state?.sections ?? []).flatMap((s) => (collapsed[s.id] ? [] : shown(s))), [state, collapsed, shown]);
   const go = (h: string) => {
     location.hash = h;
   };
@@ -770,17 +774,25 @@ function App() {
           {state?.stale && <div class="notice">{state.stale}</div>}
           <div class="list">
             <div class="flow-row">{state?.workflow ? `${state.workflow.name} · v${state.workflow.version}` : 'no workflow loaded'}</div>
-            {state?.sections.map((s) => (
-              <div>
-                <div class="section-title" onClick={() => setCollapsed({ ...collapsed, [s.id]: !collapsed[s.id] })}>
-                  <span>
-                    {collapsed[s.id] ? '▸' : '▾'} {s.title}
-                  </span>
-                  <span>{s.items.length}</span>
+            {state?.sections.map((s) => {
+              const older = s.items.filter((r) => r.old).length;
+              return (
+                <div>
+                  <div class="section-title" onClick={() => setCollapsed({ ...collapsed, [s.id]: !collapsed[s.id] })}>
+                    <span>
+                      {collapsed[s.id] ? '▸' : '▾'} {s.title}
+                    </span>
+                    <span>{shown(s).length}</span>
+                  </div>
+                  {!collapsed[s.id] && shown(s).map((r) => <SidebarRow r={r} sel={route.item === r.key} now={now} onClick={() => go(`/${r.key}`)} />)}
+                  {!collapsed[s.id] && older > 0 && (
+                    <div class="show-older" onClick={() => setShowOlder(!showOlder)}>
+                      {showOlder ? 'hide older' : `show older (${older})`}
+                    </div>
+                  )}
                 </div>
-                {!collapsed[s.id] && s.items.map((r) => <SidebarRow r={r} sel={route.item === r.key} now={now} onClick={() => go(`/${r.key}`)} />)}
-              </div>
-            ))}
+              );
+            })}
           </div>
           {createErr && <div class="error">{createErr}</div>}
           <form class="create" onSubmit={create}>

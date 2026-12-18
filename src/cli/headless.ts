@@ -124,7 +124,8 @@ the tcb home, and \`--json\` for machine-readable output.
   starts it again on the same port with the same options).
 - \`tcb items\` lists every item with its autonomy level (a1..a4), section (your_move, agent_working,
   waiting, done), how long it has been in that section, and a reason. \`tcb items --section your_move\`
-  shows only what waits for the person.
+  shows only what waits for the person. Items cancelled or dropped more than a day ago are left out;
+  \`--all\` shows them too.
 - \`tcb show WI-3\` shows one item: route, stage, steps, open decisions and sessions.
 - \`tcb screen WI-3\` prints what the coordinator's terminal shows now; \`--child <step>\` picks a step
   agent, \`--lines 40\` keeps the last lines.

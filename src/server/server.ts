@@ -28,6 +28,8 @@ import { codeCommit, staleNotice } from '../util/commit.ts';
 
 const UI_DIST = resolve(fileURLToPath(import.meta.url), '../../../ui/dist');
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.woff2': 'font/woff2' };
+/** A cancelled or dropped item older than this leaves the lists (CLI-13). */
+const OLD_AFTER = 24 * 3600_000;
 
 export interface ServeOpts {
   port?: number;
@@ -182,7 +184,7 @@ export class WfServer {
       return upgradeAll(e, String(body.reason ?? ''), 'owner');
     }
     if (a === 'items') {
-      if (!b && method === 'GET') return this.items(q.get('section'), q.get('stage'), q.get('status'));
+      if (!b && method === 'GET') return this.items(q.get('section'), q.get('stage'), q.get('status'), q.get('all') === '1');
       if (!b && method === 'POST') {
         const input = body.line ? { ...parseLine(String(body.line), e.global().autonomy.levels), ...strip(body, ['line']) } : body;
         const it = e.create(input as never);
@@ -271,22 +273,24 @@ export class WfServer {
       autonomy: item.autonomy,
       section: s.section,
       section_since: s.since,
+      // cancelled or dropped more than a day ago: out of the way unless asked for (CLI-13)
+      old: (item.status === 'cancelled' || item.status === 'dropped') && this.e.now() - s.since > OLD_AFTER,
       reason: s.reason,
       progress: this.e.progress(item),
       rev: item.rev,
     };
   }
 
-  items(section?: string | null, stage?: string | null, status?: string | null) {
+  items(section?: string | null, stage?: string | null, status?: string | null, all = false) {
     return this.e.store
       .items()
       .map((i) => this.row(i))
-      .filter((r) => (!section || r.section === section) && (!stage || r.stage === stage) && (!status || r.status === status));
+      .filter((r) => (!section || r.section === section) && (!stage || r.stage === stage) && (!status || r.status === status) && (all || !!status || !r.old));
   }
 
   state() {
     const e = this.e;
-    const rows = this.items();
+    const rows = this.items(null, null, null, true);
     const sections = (Object.keys(SECTION_TITLES) as Section[]).map((k) => ({ id: k, title: SECTION_TITLES[k], items: rows.filter((r) => r.section === k) }));
     // oldest first in Your move; newest first in Done
     for (const sec of sections) sec.items.sort((a, b) => (sec.id === 'done' ? b.updated_at - a.updated_at : a.entered_at - b.entered_at));

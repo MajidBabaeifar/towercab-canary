@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { runOp } from '../src/engine/ops.ts';
 import { smallest } from '../src/server/server.ts';
 import { boot, tmpHome, until, wf } from './helpers.ts';
 
@@ -97,6 +98,42 @@ test('api: state lists sections and invalid banner', async () => {
     assert.ok(s.invalid?.some((l) => l.includes('E102')));
     // the last valid version keeps running
     assert.equal(s.workflow?.name, 't');
+  } finally {
+    await b.close();
+  }
+});
+
+test('api: items leaves out cancelled items older than a day unless asked', async () => {
+  const b = await boot(tmpHome(YAML));
+  try {
+    const DAY = 24 * 3600_000;
+    const open = b.e.create({ title: 'open' });
+    const end = async (title: string, action: 'cancel' | 'drop', ago: number) => {
+      const it = b.e.create({ title });
+      if (action === 'cancel') await runOp(b.e, it.id, { action: 'cancel', args: [], reason: 'duplicate' });
+      else b.e.finish(it.id, 'dropped', 'not needed');
+      b.hub.section(b.e.mustItem(it.id));
+      b.store.setItemSection(it.id, 'done', Date.now() - ago);
+      return `WI-${it.id}`;
+    };
+    const oldCancelled = await end('old cancelled', 'cancel', DAY + 60_000);
+    const oldDropped = await end('old dropped', 'drop', 2 * DAY);
+    const newCancelled = await end('new cancelled', 'cancel', 3600_000);
+    const done = b.e.create({ title: 'old done' });
+    b.e.finish(done.id, 'done', 'shipped');
+    b.hub.section(b.e.mustItem(done.id));
+    b.store.setItemSection(done.id, 'done', Date.now() - 3 * DAY);
+    const keys = (rows: { key: string }[]) => rows.map((r) => r.key).sort();
+    // by default the older cancelled and dropped items are out of the list; done items stay
+    assert.deepEqual(keys(b.srv.items()), keys([{ key: `WI-${open.id}` }, { key: newCancelled }, { key: `WI-${done.id}` }]));
+    // all=1, or asking for the status, brings them back; nothing is deleted
+    assert.equal(b.srv.items(null, null, null, true).length, 5);
+    assert.deepEqual(keys(b.srv.items(null, null, 'cancelled')), [oldCancelled, newCancelled].sort());
+    assert.equal(b.store.items().length, 5);
+    // the UI gets every Done item, each saying whether it is older
+    const doneSec = b.srv.state().sections.find((x) => x.id === 'done');
+    assert.deepEqual(doneSec?.items.filter((r) => r.old).map((r) => r.key).sort(), [oldCancelled, oldDropped].sort());
+    assert.equal(doneSec?.items.length, 4);
   } finally {
     await b.close();
   }
