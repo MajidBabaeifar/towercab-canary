@@ -19,7 +19,10 @@ A new item pins the workflow, picks its route, gets a workspace and enters its f
   the interview first (ENG-16). Its workspace is made at once for a local folder, and before the
   first stage runs when the repository must be cloned or fetched (REPO-3) or comes from the
   interview. A second open item for the same source ref is refused.
-- Verified by: `engine: create enters the first stage`, `engine: second open item for a source ref is refused`
+- Loading a source (`tcb load` or a poll, ENG-21) skips a ticket that already has an item, open or
+  finished, so a finished ticket never comes back as a duplicate; `reopen` puts its item back to work.
+- Verified by: `engine: create enters the first stage`, `engine: second open item for a source ref is refused`,
+  `sources: a finished ticket is not loaded again`
 
 ### ENG-2 · Running a stage
 
@@ -208,7 +211,7 @@ background, without anyone running `tcb load`.
   when the server starts and then every `poll` after the last check ended, creating items exactly as
   `tcb load` would (accept, autonomy, defaults, route). A poll only takes new tickets: a ticket that
   already has an item, open or finished, is skipped, so a cancelled item does not come back on the
-  next poll. `tcb load` still checks at once and works as before.
+  next poll. `tcb load` checks at once and skips the same way (ENG-2).
 - Refusals are noted only when they are new: a `polled` event (no item) lists the items created and
   the tickets refused for the first time, or for a new reason; a poll with nothing new writes no
   event. The refusals already noted are kept in the database (`meta`), so a restart does not note
