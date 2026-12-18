@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { OpError, runOp, sectionOf } from '../src/engine/ops.ts';
+import { OpError, permissionAsk, runOp, sectionOf } from '../src/engine/ops.ts';
 import { boot, stagesOf, tmpHome, until, wf } from './helpers.ts';
 
 const BASE = wf(`actors:
@@ -207,6 +207,83 @@ test('ops: upgrade at an open gate asks again', async () => {
     await runOp(b.e, it.id, { action: 'upgrade', args: [], reason: 'new flow' });
     await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'approval'));
     assert.equal(b.e.mustItem(it.id).status, 'active');
+  } finally {
+    await b.close();
+  }
+});
+
+// Claude Code permission prompts as the terminal showed them on 2026-12-17/18
+const RULE = '─'.repeat(60);
+const DASH = '╌'.repeat(60);
+const box = (...lines: string[]) => ['● Running a command…', '', RULE, ...lines, ' ❯ 1. Yes', '   2. No', '', ' Esc to cancel · Tab to amend'];
+
+test('sections: a permission prompt says what it asks', () => {
+  const symlink = box(
+    ' Bash command',
+    ' Remove the borrowed node_modules link',
+    DASH,
+    ' rm node_modules; git status --short',
+    DASH,
+    ' │ /home/m/ws/WI-4/node_modules resolves through a symlink to',
+    ' │ /home/m/towercab-canary/node_modules, which is outside the allowed working directories',
+    '',
+    ' Do you want to proceed?',
+  );
+  assert.equal(permissionAsk(symlink), 'use /…/node_modules outside the workspace');
+  const read = box(
+    ' Read file · from the general-purpose agent',
+    ' This will read /home/m/agent-instructions/skills/review/SKILL.md (outside working',
+    ' directory) via a symlink',
+    '',
+    DASH,
+    ' Read(/home/m/.claude/skills/review/SKILL.md)',
+    DASH,
+    ' Do you want to proceed?',
+  );
+  assert.equal(permissionAsk(read), 'read /…/SKILL.md outside the workspace');
+  const ops = box(
+    ' Bash command',
+    ' Tip: auto mode handles these prompts for you — choose "switch to auto mode" below',
+    ' Run shell command',
+    DASH,
+    ' │ git status --short | head; ls; (npx tsc --noEmit 2>&1 | tail -5); (timeout 300 npm test 2>&1 | tail -25)',
+    DASH,
+    ' This command uses shell operators that require approval for safety',
+    '',
+    ' Do you want to proceed?',
+  );
+  assert.equal(permissionAsk(ops), 'run git status --short | head; ls; (npx tsc --noEmi… (shell operators)');
+  const variable = box(' Bash command', ' Run tests', DASH, ' export PATH=$PATH:~/go/bin && go test ./...', DASH, " A variable in this command can't be checked before it runs", '', ' Do you want to proceed?');
+  assert.equal(permissionAsk(variable), "run export PATH=$PATH:~/go/bin && go test ./... (a variable it can't check)");
+  assert.equal(permissionAsk(box(' Edit file', ' src/a.ts', DASH, ' -old', ' +new', DASH, ' Do you want to make this edit to a.ts?')), 'edit a.ts');
+  assert.equal(permissionAsk([' Quick safety check: Is this a project you created or one you trust?', ' ❯ 1. Yes, I trust this folder']), 'trust this folder');
+  assert.equal(permissionAsk(['● All 12 tests pass.', '', '❯ ']), null);
+});
+
+test('sections: a step waiting at a permission prompt names it in its reason', async () => {
+  const home = tmpHome('');
+  const screen = box(' Bash command', ' Read the dependencies', DASH, ' ls /home/m/other/node_modules', DASH, ' │ /home/m/other/node_modules is outside the allowed working directories', '', ' Do you want to proceed?');
+  writeFileSync(join(home, 'box.txt'), `${screen.join('\r\n')}\r\n`);
+  writeFileSync(
+    join(home, 'workflow.yaml'),
+    wf(`adapters:
+  shell: { prompt_patterns: ["Do you want to proceed"] }
+actors:
+  agent: { adapter: mock }
+  asker: { adapter: shell, command: ["sh", "-c", "cat ${join(home, 'box.txt')}; sleep 30"] }
+stages:
+  - { id: build, steps: [{ id: build, actor: asker, prompt: prompts/p.md }] }
+`),
+  );
+  const b = await boot(home, { mock: false });
+  try {
+    const it = b.e.create({ title: 'asks' });
+    const reason = () => sectionOf(b.e, b.e.mustItem(it.id)).reason;
+    await until(() => reason().includes('outside'));
+    assert.deepEqual(sectionOf(b.e, b.e.mustItem(it.id)), { section: 'your_move', reason: 'build waits for a permission: use /…/node_modules outside the workspace' });
+    // the page shows the same reason, and tcb never answered the prompt
+    assert.equal(b.srv.row(b.e.mustItem(it.id)).reason, 'build waits for a permission: use /…/node_modules outside the workspace');
+    assert.equal(b.e.sessions.get(b.store.activeStepRuns(it.id)[0].session_id as string)?.lastInputAt, 0);
   } finally {
     await b.close();
   }

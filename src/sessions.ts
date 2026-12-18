@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import pty from '@homebridge/node-pty-prebuilt-multiarch';
+import xterm from '@xterm/headless';
 
 export interface SpawnOpts {
   id: string;
@@ -25,6 +26,8 @@ export interface Live {
   lastInputAt: number;
   personInputAt: number;
   tail: string;
+  /** what the terminal shows now, one string per row, read from a headless copy of it (ENG-22) */
+  screen(): string[];
   cols: number;
   rows: number;
   write(data: string): void;
@@ -66,6 +69,7 @@ export class Sessions extends EventEmitter {
       resolveExit = r;
     });
     const now = Date.now();
+    const term = new xterm.Terminal({ cols: o.cols ?? 120, rows: o.rows ?? 32, scrollback: 0, allowProposedApi: true });
     const s: Live = {
       id: o.id,
       pid: p.pid,
@@ -74,6 +78,10 @@ export class Sessions extends EventEmitter {
       lastInputAt: 0,
       personInputAt: 0,
       tail: '',
+      screen: () => {
+        const buf = term.buffer.active;
+        return Array.from({ length: term.rows }, (_, y) => buf.getLine(buf.viewportY + y)?.translateToString(true) ?? '');
+      },
       cols: o.cols ?? 120,
       rows: o.rows ?? 32,
       write: (d) => {
@@ -83,6 +91,7 @@ export class Sessions extends EventEmitter {
       resize: (c, r) => {
         try {
           p.resize(Math.max(2, c), Math.max(2, r));
+          term.resize(Math.max(2, c), Math.max(2, r));
           s.cols = Math.max(2, c);
           s.rows = Math.max(2, r);
         } catch {
@@ -100,11 +109,13 @@ export class Sessions extends EventEmitter {
     p.onData((d: string) => {
       s.lastOutputAt = Date.now();
       s.tail = (s.tail + d).slice(-TAIL);
+      term.write(d);
       appendFileSync(o.log, d);
       this.emit('data', o.id, d);
     });
     p.onExit(({ exitCode }: { exitCode: number }) => {
       this.live.delete(o.id);
+      term.dispose();
       resolveExit(exitCode);
       this.emit('exit', o.id, exitCode);
     });
