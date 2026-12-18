@@ -53,9 +53,10 @@ Claude Code does not ask whether to trust a folder tcb created for an item.
 
 - Before tcb launches a `claude` session it sets `projects["<cwd>"].hasTrustDialogAccepted = true`
   in Claude Code's config (`$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`), keeping every
-  other key. Only for folders tcb owns: item workspaces under `<home>/run/ws/` and the tcb home. The file is rewritten atomically; an unreadable file is left alone.
+  other key. Only for folders tcb owns: item workspaces under `<home>/run/ws/`, the repository caches
+  under `<home>/run/repos/` (a worktree's main repository, which Claude Code may check too) and the tcb home. The file is rewritten atomically; an unreadable file is left alone.
 - Other running Claude sessions rewrite that file from their own copy and can drop the entry, so tcb
-  writes it again every 250 ms for the first 8 seconds of a session, while Claude Code starts and
+  writes it again every 250 ms for the first 20 seconds of a session, while Claude Code starts and
   reads it. Many agents starting at once all start trusted.
 - `security.pretrust_workspaces: false` switches this off; then Claude Code's prompt is detected
   instead (UI-9).

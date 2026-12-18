@@ -143,7 +143,7 @@ function once(f: () => void): () => void {
 }
 
 /** How long tcb keeps a new session's folder marked trusted while Claude Code starts (SAF-4). */
-const TRUST_HOLD_MS = 8000;
+const TRUST_HOLD_MS = 20000;
 
 export class Engine extends EventEmitter {
   home: string;
@@ -818,8 +818,14 @@ export class Engine extends EventEmitter {
     if (this.stopping) throw new Aborted();
     // SAF-4: Claude Code starts without its folder-trust prompt in folders tcb created
     if (row.adapter === 'claude' && this.global().security.pretrust_workspaces && ownedByWf(this.home, cwd)) {
+      // a worktree's repository (tcb's cache) is trusted too: Claude Code may check the main repository
+      const it = row.item_id ? this.store.item(row.item_id) : undefined;
+      const folders = [cwd, ...(it?.repo && it.workspace === cwd && ownedByWf(this.home, it.repo) ? [it.repo] : [])];
+      const trustAll = () => {
+        for (const f of folders) trustFolder(f);
+      };
       try {
-        trustFolder(cwd);
+        trustAll();
       } catch (e) {
         this.event(row.item_id, 'trust_failed', { folder: cwd, error: (e as Error).message });
       }
@@ -828,7 +834,7 @@ export class Engine extends EventEmitter {
       let left = TRUST_HOLD_MS / 250;
       const hold = setInterval(() => {
         try {
-          trustFolder(cwd);
+          trustAll();
         } catch {}
         if (--left <= 0) clearInterval(hold);
       }, 250);
