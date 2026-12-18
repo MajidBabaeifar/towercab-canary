@@ -1,4 +1,4 @@
-// The tcb command (CLI-1..CLI-4, CLI-8). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
+// The tcb command (CLI-1..CLI-4, CLI-8, CLI-11). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -14,7 +14,7 @@ import { Store } from '../store.ts';
 import { Clock } from '../util/clock.ts';
 import { formatAge, parseDuration } from '../util/duration.ts';
 import { doctor, formatChecks } from './doctor.ts';
-import { GUIDE, installSkill, matches, type Row, screenText, startServer, stopServer, type WaitFor } from './headless.ts';
+import { GUIDE, installSkill, matches, restartServer, type Row, screenText, startServer, stopServer, type WaitFor } from './headless.ts';
 
 class Usage extends Error {}
 class NoServer extends Error {}
@@ -59,7 +59,7 @@ export function parseArgs(argv: string[]): Args {
 const HELP = `tcb [--home dir] [--json] <command>
 
   serve [--port 7420] [--open] [--time-scale f] [--adapter-override a=mock] [--workflow f]
-  start [serve options] | stop                            (the server in the background)
+  start [serve options] | stop | restart                  (the server in the background)
   app [serve options]                                     (the desktop app; starts the server)
   validate [--workflow f]
   doctor [--workflow f]                                   (is this machine ready? changes nothing)
@@ -223,7 +223,8 @@ async function serve(a: Args, home: string) {
   }
   const hub = new Hub(e);
   const server = new WfServer(e, hub);
-  const port = await server.listen(Number(a.flags.port ?? 7420));
+  const kept = (['time-scale', 'adapter-override', 'workflow'] as const).flatMap((k) => (a.multi[k] ?? []).flatMap((v) => [`--${k}`, v]));
+  const port = await server.listen(Number(a.flags.port ?? 7420), kept);
   if (e.latest) {
     e.start();
     hub.start();
@@ -335,6 +336,12 @@ export async function main(argv: string[]): Promise<number> {
     case 'stop': {
       const stopped = await stopServer(home);
       print(a, { stopped }, () => (stopped ? 'stopped' : 'no server was running'));
+      return 0;
+    }
+    case 'restart': {
+      const s = await restartServer(home);
+      if (!s) throw new NoServer(`no tcb server is running for ${home}; tcb start starts one`);
+      print(a, { url: s.url, pid: s.pid }, () => `restarted: ${s.url}`);
       return 0;
     }
     case 'app': {

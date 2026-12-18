@@ -51,7 +51,7 @@ tcb --home examples/delivery load tracker         # loads the 23 demo tickets (4
 
 ## Headless, and from a Claude session
 
-`tcb start` runs the server in the background and `tcb stop` stops it. Everything the UI does is a
+`tcb start` runs the server in the background, `tcb stop` stops it and `tcb restart` starts it again on the same port with the same options. Everything the UI does is a
 command: `tcb items`, `tcb show WI-3`, `tcb screen WI-3` (what an agent's terminal shows),
 `tcb wait --for your_move`, `tcb approve WI-3`, `tcb send WI-3 "text"`. `tcb skill install` writes
 `tcb guide` as a Claude Code skill, so a plain Claude session on the machine can drive tcb when you

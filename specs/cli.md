@@ -107,3 +107,21 @@ section, so stale items and items that may merge on their own stand out, still o
 - Verified by: `cli: items shows how long an item has been in its section`,
   `sections: an item remembers since when it is in its section`,
   `cli: serve, create, items and approve end to end`
+
+### CLI-11 · Restart in one step
+
+`tcb restart` stops the server and starts it again on the same port with the same options, so the
+app keeps its address and nobody has to remember how it was started.
+
+- `serve` records the options it was started with in `run/server.json` next to its port and pid:
+  `{ port, pid, args }`, where `args` holds `--time-scale`, `--adapter-override` and `--workflow` as
+  given (`--open` is not kept). The port is the one it bound, so a server started with `--port 0`
+  comes back on the port it got.
+- `restart` reads that file, stops the server as `stop` does, starts it as `start` does with
+  `--port <port>` and the recorded options, and returns once the new server answers. It prints
+  `restarted: <url>`; with `--json` `{ url, pid }`. The token is kept (SAF-1), so the URL is the same.
+- With no server answering it exits 3 and says to use `tcb start`. A `server.json` from before this
+  row has no `args`; the server then comes back on its port with default options.
+- Items and agents are treated as after any restart (ENG-13, WF-10): an interrupted try is
+  resumed in its own conversation.
+- Verified by: `cli: restart starts the server again on the same port with the same options`
