@@ -434,8 +434,9 @@ export async function main(argv: string[]): Promise<number> {
     }
     case 'load': {
       if (!rest[0]) throw new Usage('load <source> [--repo p]');
-      const r = (await api(home, 'POST', '/api/load', { source: rest[0], repo: a.flags.repo })) as { created: { id: number; name: string }[]; refused: { ref: string; reason: string }[]; skipped: { ref: string }[] };
-      print(a, r, () => [`created ${r.created.length}, refused ${r.refused.length}, skipped ${r.skipped.length}`, ...r.refused.map((x) => `  refused ${x.ref}: ${x.reason}`)].join('\n'));
+      const r = (await api(home, 'POST', '/api/load', { source: rest[0], repo: a.flags.repo })) as { created: { id: number; name: string }[]; refused: { ref: string; reason: string }[]; skipped: { ref: string }[]; other_repos: number };
+      const others = a.flags.repo ? `, other repos ${r.other_repos}` : '';
+      print(a, r, () => [`created ${r.created.length}, refused ${r.refused.length}, skipped ${r.skipped.length}${others}`, ...r.refused.map((x) => `  refused ${x.ref}: ${x.reason}`)].join('\n'));
       return 0;
     }
     case 'attach': {

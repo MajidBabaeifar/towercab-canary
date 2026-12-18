@@ -22,7 +22,7 @@ The CLI covers serving, checking, listing, creating, attaching and deciding.
 
 - `serve [--port] [--open] [--time-scale f] [--adapter-override a=mock] [--workflow f]`,
   `validate [--workflow f]`, `doctor [--workflow f]` (CLI-8), `reload`, `status`, `items [--section] [--stage] [--status]`,
-  `show <item>`, `create --title T [...]` / `create --line "a3 KEY title"`, `load <source> [--repo p]`,
+  `show <item>`, `create --title T [...]` / `create --line "a3 KEY title"`, `load <source> [--repo name]` (CLI-6),
   `attach <item|session> [--child step] [--ro]` (Ctrl-] detaches),
   `send <target> "text" [--child step] [--no-submit]`, `approve`, `reject --comment`,
   `decide <choice>`, `done`, `op <item> <action> ... --reason r`, `log <item> [-f]`,
@@ -67,6 +67,19 @@ A plain Claude Code session can learn to drive tcb without extra setup.
 - `tcb load` prints `refused <ref>: <reason>` for each refused ticket; `--json` returns them in
   `refused: [{ref, reason}]`.
 - Verified by: `sources: a refused ticket gives its own reason`, `cli: load prints why each ticket was refused`
+
+### CLI-6 · Loading one repository's tickets
+
+`tcb load <source> --repo <name>` loads only the tickets for that repository and leaves the rest alone.
+
+- A ticket matches when its `repo` (or, without one, the source's then the flow's default `repo`) is
+  `<name>` as written, or resolves (REPO-1) to the same repository: the same `<host>:<owner>/<name>`
+  or the same folder. So `--repo towercab-canary` matches a ticket that says
+  `github:MajidBabaeifar/towercab-canary` when the flow's `repos` maps one to the other.
+- Other tickets, and tickets with no repo at all, are skipped silently: no item, no refusal. The
+  report (`POST /api/load`, `{ source, repo }`) counts them in `other_repos`, and the CLI's summary
+  line ends with `other repos <n>`. A matching ticket keeps its repo as written.
+- Verified by: `sources: --repo loads only that repo's tickets`
 
 ### CLI-8 · A doctor for the machine
 

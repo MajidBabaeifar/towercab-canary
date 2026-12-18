@@ -201,3 +201,40 @@ test('sources: a refused ticket gives its own reason', async () => {
     await b.close();
   }
 });
+
+test("sources: --repo loads only that repo's tickets", async () => {
+  const yaml = `version: 2
+name: t
+sources:
+  fx: { kind: mock, path: fx/*.yaml, defaults: { repo: canary } }
+repos:
+  canary: { remote: "github:me/canary" }
+  other: { remote: "github:me/other" }
+actors:
+  agent: { adapter: mock }
+  hold: { run: "sleep 30" }
+defaults: { session: { context: fresh }, workspace: none }
+coordinator: { actor: agent }
+stages: [{ id: a, steps: [{ id: x, actor: hold }] }]
+`;
+  const files = {
+    'fx/1.yaml': `- { ref: T-1, title: by name, repo: canary }
+- { ref: T-2, title: by remote, repo: "github:me/canary" }
+- { ref: T-3, title: from the default }
+- { ref: T-4, title: elsewhere, repo: other }
+- { ref: T-5, title: elsewhere too, repo: "github:me/else" }
+`,
+  };
+  const b = await boot(tmpHome(yaml, files), { hub: false });
+  try {
+    const r = await loadSource(b.e, 'fx', { repo: 'canary' });
+    assert.deepEqual(r.created.map((c) => c.name), ['by name (T-1)', 'by remote (T-2)', 'from the default (T-3)']);
+    assert.deepEqual([r.refused, r.skipped, r.other_repos], [[], [], 2]);
+    assert.equal(b.e.mustItem(r.created[1].id).repo, 'github:me/canary');
+    const all = await loadSource(b.e, 'fx');
+    assert.deepEqual(all.created.map((c) => c.name), ['elsewhere (T-4)', 'elsewhere too (T-5)']);
+    assert.equal(all.other_repos, 0);
+  } finally {
+    await b.close();
+  }
+});
