@@ -9,12 +9,14 @@ export function claudeConfigFile(env: NodeJS.ProcessEnv = process.env): string {
   return env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, '.claude.json') : join(homedir(), '.claude.json');
 }
 
-/** True when dir is the tcb home or a workspace under <home>/run/ws/. */
+/** True when dir is the tcb home, a workspace under <home>/run/ws/ or a repository cache under <home>/run/repos/. */
 export function ownedByWf(home: string, dir: string): boolean {
   const d = resolve(dir);
   if (d === resolve(home)) return true;
-  const rel = relative(resolve(home, 'run', 'ws'), d);
-  return !!rel && !rel.startsWith('..') && !rel.startsWith('/');
+  return ['ws', 'repos'].some((sub) => {
+    const rel = relative(resolve(home, 'run', sub), d);
+    return !!rel && !rel.startsWith('..') && !rel.startsWith('/');
+  });
 }
 
 /** Mark dir trusted in Claude Code's config, keeping every other key. Returns whether it wrote. */
