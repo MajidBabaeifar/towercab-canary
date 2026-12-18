@@ -132,7 +132,8 @@ export class Hub {
   async startCoordinator(itemId: number, wake = false): Promise<void> {
     const g = this.e.global();
     const host = g.coordinator;
-    if (!host) return;
+    // nothing starts while tcb shuts down (a late inform may still ask to wake a coordinator)
+    if (!host || this.e.stopping) return;
     const item = this.e.mustItem(itemId);
     const sid = this.coordId(itemId);
     if (this.e.sessions.get(sid)) return;
@@ -146,6 +147,7 @@ export class Hub {
       }
       await this.hibernate(victim.id);
     }
+    if (this.e.stopping) return; // shutdown began while another coordinator was put to sleep
     const prev = this.e.store.session(sid);
     let resumeId = wake ? (prev?.agent_session ?? null) : null;
     let l = this.hostLaunch('coordinator', host, item, sid, resumeId);
