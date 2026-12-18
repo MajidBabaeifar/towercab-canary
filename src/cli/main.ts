@@ -1,4 +1,4 @@
-// The tcb command (CLI-1..CLI-4, CLI-7, CLI-8, CLI-11). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
+// The tcb command (CLI-1..CLI-4, CLI-7, CLI-8, CLI-11, CLI-12). Exit codes: 0 ok, 1 server error, 2 usage, 3 no server running, 4 wait timed out.
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
@@ -28,7 +28,7 @@ interface Args {
   multi: Record<string, string[]>;
 }
 
-const BOOL_FLAGS = new Set(['json', 'open', 'yes', 'ro', 'no-submit', 'attempt', 'stat', 'f', 'follow', 'help', 'h']);
+const BOOL_FLAGS = new Set(['json', 'all', 'open', 'yes', 'ro', 'no-submit', 'attempt', 'stat', 'f', 'follow', 'help', 'h']);
 
 export function parseArgs(argv: string[]): Args {
   const out: Args = { pos: [], flags: {}, multi: {} };
@@ -74,6 +74,7 @@ const HELP = `tcb [--home dir] [--json] <command>
   send <target> "text" [--child step] [--no-submit]
   approve <item> [--comment c] | reject <item> --comment c | decide <item> <choice> [--comment c] | done <item>
   op <item> <action> [args...] --reason r [--carry n=ref] [--to stage] [--if verdict_pass|always] [--rev n]
+  op --all upgrade --reason r                             (every active item to the latest flow)
   log <item> [-f] | diff <item> [--attempt] [--stat] | purge <item> --yes
   wait [item] [--for your_move|done|blocked] [--timeout PT30M]   (exit 4 on timeout)
   screen <item|session> [--child step] [--lines n]
@@ -479,6 +480,14 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case 'op': {
+      if (a.flags.all) {
+        // CLI-12: only upgrade runs on every active item at once
+        if (rest[0] !== 'upgrade' || rest.length > 1) throw new Usage('op --all upgrade --reason r (other actions take one item)');
+        if (!a.flags.reason) throw new Usage('every action needs --reason');
+        const rows = (await api(home, 'POST', '/api/ops', { action: 'upgrade', reason: a.flags.reason })) as { item: string; result: string; detail: string }[];
+        print(a, rows, () => rows.map((r) => `${r.item.padEnd(6)} ${r.detail}`).join('\n') || '(no active items)');
+        return 0;
+      }
       if (rest.length < 2) throw new Usage('op <item> <action> [args...] --reason r');
       if (!a.flags.reason) throw new Usage('every action needs --reason');
       const opts: Record<string, string> = {};

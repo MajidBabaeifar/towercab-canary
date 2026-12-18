@@ -246,6 +246,32 @@ export async function runOp(e: Engine, id: number, req: OpRequest): Promise<Item
   return e.mustItem(id);
 }
 
+export interface UpgradeRow {
+  item: string;
+  result: 'upgraded' | 'latest' | 'refused';
+  detail: string;
+}
+
+/** `upgrade` for every active item at once (CLI-12): one row per item, and a refusal never stops the rest. */
+export async function upgradeAll(e: Engine, reason: string, by = 'owner'): Promise<UpgradeRow[]> {
+  if (!reason?.trim()) throw new OpError(400, 'every action needs a reason');
+  const rows: UpgradeRow[] = [];
+  for (const item of e.store.items().filter((i) => i.status === 'active')) {
+    const key = `WI-${item.id}`;
+    if (item.version_id === e.latest?.id) {
+      rows.push({ item: key, result: 'latest', detail: 'already on the latest flow version' });
+      continue;
+    }
+    try {
+      const it = await runOp(e, item.id, { action: 'upgrade', reason, by });
+      rows.push({ item: key, result: 'upgraded', detail: `upgraded to flow version ${it.version_id} · ${it.stage}` });
+    } catch (err) {
+      rows.push({ item: key, result: 'refused', detail: `not upgraded: ${(err as Error).message}` });
+    }
+  }
+  return rows;
+}
+
 export type Section = 'your_move' | 'agent_working' | 'waiting' | 'done';
 export const SECTION_TITLES: Record<Section, string> = {
   your_move: '🫵 Your move',

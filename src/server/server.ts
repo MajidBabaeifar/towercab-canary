@@ -21,7 +21,7 @@ function keptToken(runDir: string): string | null {
   }
 }
 import { Hub, parseItemId, TOOL_DOCS, TOOLS_BY_ROLE } from '../engine/hub.ts';
-import { OpError, runOp, SECTION_TITLES, type OpAction, type Section } from '../engine/ops.ts';
+import { OpError, runOp, SECTION_TITLES, type OpAction, type Section, upgradeAll } from '../engine/ops.ts';
 import { loadSource, parseLine } from '../engine/sources.ts';
 import { FINAL, type Item } from '../store.ts';
 import { codeCommit, staleNotice } from '../util/commit.ts';
@@ -175,6 +175,11 @@ export class WfServer {
         return (TOOLS_BY_ROLE[role] ?? []).map((n) => ({ name: n, ...TOOL_DOCS[n] }));
       }
       return this.hub.tool(sid, String(b), body);
+    }
+    if (a === 'ops' && !b && method === 'POST') {
+      // CLI-12: only upgrade runs on every item at once; other actions stay one item at a time
+      if (body.action !== 'upgrade') throw new OpError(400, `only upgrade runs on all items; '${String(body.action)}' takes one item`);
+      return upgradeAll(e, String(body.reason ?? ''), 'owner');
     }
     if (a === 'items') {
       if (!b && method === 'GET') return this.items(q.get('section'), q.get('stage'), q.get('status'));

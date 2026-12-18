@@ -25,7 +25,7 @@ The CLI covers serving, checking, listing, creating, attaching and deciding.
   `show <item>`, `create --title T [...]` / `create --line "a3 KEY title"`, `load <source> [--repo name]` (CLI-6),
   `attach <item|session> [--child step] [--ro]` (Ctrl-] detaches),
   `send <target> "text" [--child step] [--no-submit]`, `approve`, `reject --comment`,
-  `decide <choice>`, `done`, `op <item> <action> ... --reason r`, `log <item> [-f]`,
+  `decide <choice>`, `done`, `op <item> <action> ... --reason r`, `op --all upgrade --reason r` (CLI-12), `log <item> [-f]`,
   `diff <item> [--attempt] [--stat]`, `purge <item> --yes`, `mcp` (stdio MCP server for agents).
 - `serve` prints `http://127.0.0.1:<port>/?token=<t>`; default port 7420.
 - Verified by: `cli: serve, create, items and approve end to end`
@@ -156,3 +156,22 @@ app keeps its address and nobody has to remember how it was started.
 - Items and agents are treated as after any restart (ENG-13, WF-10): an interrupted try is
   resumed in its own conversation.
 - Verified by: `cli: restart starts the server again on the same port with the same options`
+
+### CLI-12 · Upgrade every item at once
+
+After a fix to the flow, one command moves every active item to the latest flow version and says,
+item by item, what happened.
+
+- `tcb op --all upgrade --reason r` runs `upgrade` (ENG-15) on every item whose status is `active`,
+  in item order, each with the same reason and its own `op` event. It prints one line per item:
+  `WI-3   upgraded to flow version 7 · build`, `WI-4   already on the latest flow version`, or
+  `WI-5   not upgraded: <why>` (for example `the latest flow has no ship/verify: use reroute or goto`).
+  An item that cannot be upgraded is left as it was and does not stop the others. Blocked and
+  finished items are not touched. With no active items it prints `(no active items)`.
+- Over HTTP: `POST /api/ops {action: "upgrade", reason}` returns `[{item, result, detail}]`, `result`
+  one of `upgraded`, `latest`, `refused`; `--json` prints that list. Exit 0 even when some items were
+  refused, since each line says why.
+- Only `upgrade` takes `--all`: any other action with `--all` is a usage error (exit 2), and the API
+  answers 400.
+- Verified by: `ops: upgrade all moves every active item and says why not for the rest`,
+  `cli: op --all upgrade prints one line per item`

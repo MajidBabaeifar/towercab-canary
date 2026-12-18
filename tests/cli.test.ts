@@ -327,3 +327,39 @@ test('cli: status, reload and validate say when the server runs older code', asy
   assert.equal(offline.status, 0);
   assert.equal(offline.stderr, '', 'validate without a server says nothing');
 });
+
+test('cli: op --all upgrade prints one line per item', () => {
+  const flow = wf(`actors:
+  agent: { adapter: mock }
+  hold: { run: "sleep 30" }
+stages:
+  - { id: a, steps: [{ id: x, actor: hold }] }
+`);
+  const home = tmpHome(flow);
+  const s = run(home, 'start', '--port', '0', '--adapter-override', '*=mock');
+  assert.equal(s.status, 0, s.stderr);
+  try {
+    assert.equal(run(home, 'create', '--title', 'one').status, 0);
+    assert.equal(run(home, 'op', '--all', 'resume', '--reason', 'x').status, 2);
+    assert.equal(run(home, 'op', '--all', 'upgrade').status, 2);
+    const same = run(home, 'op', '--all', 'upgrade', '--reason', 'nothing new');
+    assert.equal(same.status, 0, same.stderr);
+    assert.equal(same.stdout.trim(), 'WI-1   already on the latest flow version');
+    writeFileSync(join(home, 'workflow.yaml'), flow.replace('sleep 30', 'sleep 31'));
+    assert.equal(run(home, 'reload').status, 0);
+    assert.equal(run(home, 'create', '--title', 'two').status, 0);
+    const u = run(home, 'op', '--all', 'upgrade', '--reason', 'flow fixed');
+    assert.equal(u.status, 0, u.stderr);
+    assert.match(u.stdout, /^WI-1 {3}upgraded to flow version \d+ · a\nWI-2 {3}already on the latest flow version\n$/);
+    const j = JSON.parse(run(home, '--json', 'op', '--all', 'upgrade', '--reason', 'again').stdout);
+    assert.deepEqual(
+      j.map((r: { item: string; result: string }) => [r.item, r.result]),
+      [
+        ['WI-1', 'latest'],
+        ['WI-2', 'latest'],
+      ],
+    );
+  } finally {
+    run(home, 'stop');
+  }
+});
