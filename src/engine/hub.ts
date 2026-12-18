@@ -5,10 +5,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { buildLaunch, promptPatterns, remoteDenied } from '../adapters.ts';
 import { canResume } from '../claude-trust.ts';
+import { needsPerson } from '../commands.ts';
+import { INTERVIEW_STAGE } from '../config/load.ts';
 import type { AgentActor, AgentHostDef } from '../config/types.ts';
 import { FINAL, type Decision, type Item, type SessionRow } from '../store.ts';
-import type { Engine } from './engine.ts';
-import { choiceLabels, entryContext, informLine, informText, stageTitle } from './explain.ts';
+import { coordinatorId, lastLines, type Engine } from './engine.ts';
+import { attentionOf, choiceLabels, entryContext, informLine, informText, runMeaning, stageTitle } from './explain.ts';
 import { OpError, runOp, sectionOf, waitsForPerson, type OpAction, type Section } from './ops.ts';
 
 const IMPORTANT = ['blocked', 'gate_opened', 'child_question', 'talk_required', 'done'];
@@ -18,7 +20,7 @@ const IDLE_MS = 1500;
 
 export const TOOLS_BY_ROLE: Record<string, string[]> = {
   step: ['tcb_context', 'tcb_submit', 'tcb_message', 'tcb_ask'],
-  coordinator: ['tcb_context', 'tcb_item', 'tcb_op', 'tcb_ask', 'tcb_propose', 'tcb_spawn', 'tcb_message'],
+  coordinator: ['tcb_context', 'tcb_item', 'tcb_op', 'tcb_ask', 'tcb_propose', 'tcb_spawn', 'tcb_message', 'tcb_decide', 'tcb_submit'],
   helper: ['tcb_context', 'tcb_item'],
 };
 
@@ -28,7 +30,18 @@ export const TOOL_DOCS: Record<string, { description: string; properties: Record
     description: 'Finish the step: submit the declared outputs (JSON values) and, if the step has outcomes, one outcome.',
     properties: { outputs: { type: 'object' }, outcome: { type: 'string' } },
   },
-  tcb_message: { description: "Type a message into another session of this item ('coordinator', a step id or a session id).", properties: { to: { type: 'string' }, text: { type: 'string' } }, required: ['to', 'text'] },
+  tcb_message: {
+    description:
+      "Type a message into another session of this item ('coordinator', a step id or a session id). The coordinator passes the owner's answers on with it; tcb records them in the item's history. keys: true types the text as raw keys (no prefix, no Enter), for example '1' to pick an option at a prompt in the agent's terminal.",
+    properties: { to: { type: 'string' }, text: { type: 'string' }, keys: { type: 'boolean' } },
+    required: ['to', 'text'],
+  },
+  tcb_decide: {
+    description:
+      "Settle what the item waits on for the owner (an approval, a person step's choice, a proposal, a finished agent to release), as the owner told you. owner_quote: the owner's words in your terminal asking for it. decision: the open decision's id from tcb_item (optional when only one takes the choice).",
+    properties: { choice: { type: 'string' }, comment: { type: 'string' }, owner_quote: { type: 'string' }, decision: { type: 'number' } },
+    required: ['choice', 'owner_quote'],
+  },
   tcb_ask: { description: 'Ask a question: a step agent asks the coordinator; the coordinator asks the owner.', properties: { question: { type: 'string' }, item: { type: 'string' } }, required: ['question'] },
   tcb_item: { description: 'Read an item: route, stage, steps, open decisions, sessions, trail.', properties: { item: { type: 'string' } } },
   tcb_op: {
@@ -57,6 +70,8 @@ export class Hub {
   pending = new Map<string, Pending>();
   crashes = new Map<string, number[]>();
   lineBuf = new Map<string, string>();
+  /** step sessions known to wait at a prompt, so the coordinator hears about it once */
+  prompted = new Set<string>();
   private timer?: NodeJS.Timeout;
   private sectionsAt = 0;
   private finalTimers = new Map<number, NodeJS.Timeout>();
@@ -83,7 +98,7 @@ export class Hub {
   }
 
   coordId(item: number) {
-    return `wi${item}-coordinator`;
+    return coordinatorId(item);
   }
 
   // ------------------------------------------------------------ host sessions
@@ -118,6 +133,7 @@ export class Hub {
         env: this.e.baseEnv(item, sid, true, { push, secrets: actor.secrets && role !== 'helper', keep: actor.keep_env }),
         disallowed: g.security.agent_disallowed_commands,
         allowed: g.security.agent_allowed_commands,
+        allowRules: this.e.allowRules(item, permissions === 'read_only' || permissions === 'review'),
         mockFile: actor.mock,
         role,
       }),
@@ -260,7 +276,8 @@ export class Hub {
         if (!this.e.stopping) this.e.event(item.id, 'coordinator_failed', { error: (err as Error).message });
       });
     const text = informText(this.e, item, ev.type, ev.data);
-    if (host?.inform.includes(ev.type)) this.queue(this.coordId(ev.item), text, IMPORTANT.includes(ev.type), item.id);
+    const informAs = ev.type === 'child_prompt' ? 'child_question' : ev.type;
+    if (ev.type === 'interview_waiting' || host?.inform.includes(informAs)) this.queue(this.coordId(ev.item), text, ev.type === 'interview_waiting' || IMPORTANT.includes(informAs), item.id);
     if (ev.type === 'done' || ev.type === 'dropped' || ev.type === 'cancelled') {
       const grace = host ? this.e.clock.ms(host.final_grace) : 0;
       const t = setTimeout(() => void this.e.sessions.stop(this.coordId(ev.item as number), 2000), grace);
@@ -328,6 +345,16 @@ export class Hub {
       this.sectionsAt = now;
       for (const it of this.e.store.items()) if (!FINAL.includes(it.status) || this.e.store.itemSection(it.id)?.section !== 'done') this.section(it);
     }
+    // a child agent that stops at a prompt in its terminal: tell the coordinator once (UI-13)
+    for (const [id, l] of this.e.sessions.live) {
+      const row = this.e.store.session(id);
+      if (!row || row.role !== 'step' || row.item_id === null) continue;
+      const waiting = waitsForPerson(l.tail, (row.flags.prompt_patterns as string[] | undefined) ?? []);
+      if (waiting && !this.prompted.has(id)) {
+        this.prompted.add(id);
+        this.e.event(row.item_id, 'child_prompt', { from: row.name, session: id, screen: lastLines(l.tail, 4) });
+      } else if (!waiting) this.prompted.delete(id);
+    }
     // sessions' output times for the store (used by sections and the UI)
     for (const [id, l] of this.e.sessions.live) {
       const row = this.e.store.session(id);
@@ -353,6 +380,12 @@ export class Hub {
       const line = buf.slice(0, i).trim();
       if (line) {
         this.e.store.addOwnerPrompt(sid, line, this.e.now());
+        // UI-12: the owner answering in the coordinator's terminal settles the coordinator's question
+        const it = row.role === 'coordinator' && row.item_id !== null ? this.e.store.item(row.item_id) : undefined;
+        if (it?.ask) {
+          this.e.store.patchItem(it.id, { ask: null }, this.e.now());
+          this.e.event(it.id, 'ask_answered', { text: line });
+        }
         // a person answering a child agent closes its question
         for (const d of this.e.store.openDecisions(row.item_id ?? -1)) if (d.kind === 'question' && d.data.from === sid) this.e.store.closeDecision(d.id, 'answered', line, this.e.now());
       }
@@ -378,7 +411,44 @@ export class Hub {
     const stage = wf.stages[item.stage];
     const ctx = entryContext(this.e.store, wf, item);
     const route = wf.workflows.find((w) => w.id === item.route);
+    const trail = this.e.store.trail(item.id);
+    const runs = this.e.store.stepRuns(item.id);
+    const sessions = this.e.store.sessions(item.id).map((s) => this.sessionView(s));
+    const open = this.e.store.openDecisions(item.id).map((d) => ({
+      id: d.id,
+      kind: d.kind,
+      ref: d.ref,
+      prompt: d.prompt,
+      choices: d.choices,
+      labels: d.stage ? choiceLabels(wf, d.stage, d.kind, d.choices, (d.data.map as Record<string, string>) ?? {}) : {},
+      comment: d.data.comment ?? null,
+      relayed: !!d.data.relayed,
+      from: (d.data.from as string | undefined) ?? null,
+      by: d.data.by ? (this.e.store.session(String(d.data.by))?.name ?? String(d.data.by)) : null,
+    }));
+    const stageTitleNow = stageTitle(wf, item.stage);
     return {
+      // UI-11: what needs the person, for the box
+      attention: attentionOf({
+        section: sec.section,
+        reason: sec.reason,
+        status: item.status,
+        blocked_reason: item.blocked_reason,
+        ask: item.ask,
+        stage_title: stageTitleNow,
+        context: ctx,
+        open,
+        sessions,
+        running: runs.filter((r) => r.status === 'running' && r.entry === item.entry).map((r) => r.step),
+      }),
+      // ENG-18: how freely agents may run commands on this item
+      commands: {
+        mode: this.e.commandMode(item),
+        modes: Object.fromEntries(Object.entries(wf.commands.modes).map(([k, m]) => [k, m.description])),
+        allowed: item.commands.allowed ?? [],
+      },
+      // UI-13, UI-14: questions agents asked and what the coordinator passed on
+      messages: this.messages(item),
       id: `WI-${item.id}`,
       key: item.key,
       title: item.title,
@@ -402,10 +472,8 @@ export class Hub {
       rev: item.rev,
       carried: item.carried,
       progress: this.e.progress(item),
-      steps: this.e.store
-        .stepRuns(item.id)
-        .slice(-60)
-        .map((r) => ({
+      steps: runs.slice(-60).map((r) => ({
+          meaning: runMeaning(wf, item, trail, runs, r),
           id: r.id,
           stage: r.stage,
           stage_title: stageTitle(wf, r.stage),
@@ -423,22 +491,27 @@ export class Hub {
           started_at: r.started_at,
           ended_at: r.ended_at,
         })),
-      open: this.e.store.openDecisions(item.id).map((d) => ({
-        id: d.id,
-        kind: d.kind,
-        ref: d.ref,
-        prompt: d.prompt,
-        choices: d.choices,
-        labels: d.stage ? choiceLabels(wf, d.stage, d.kind, d.choices, (d.data.map as Record<string, string>) ?? {}) : {},
-        comment: d.data.comment ?? null,
-        relayed: !!d.data.relayed,
-        from: d.data.from ?? null,
-      })),
-      sessions: this.e.store.sessions(item.id).map((s) => this.sessionView(s)),
-      trail: this.e.store.trail(item.id),
+      open,
+      sessions,
+      trail,
       fields: item.fields,
       labels: item.labels,
     };
+  }
+
+  /** UI-13, UI-14: the item's conversation: agents' questions and what was passed on to them. */
+  messages(item: Item) {
+    const out: { ts: number; kind: 'question' | 'relayed'; from: string; to: string; text: string; session: string | null; open: boolean; answer: string | null }[] = [];
+    for (const d of this.e.store.decisions(item.id))
+      if (d.kind === 'question')
+        out.push({ ts: d.created_at, kind: 'question', from: d.ref, to: 'coordinator', text: String(d.prompt ?? ''), session: (d.data.from as string | undefined) ?? null, open: d.status === 'open', answer: d.comment });
+    for (const ev of this.e.store.events(item.id))
+      if (ev.type === 'relayed') {
+        const data = ev.data as Record<string, unknown>;
+        if (data.keys) continue;
+        out.push({ ts: ev.ts, kind: 'relayed', from: String(data.from), to: String(data.to), text: String(data.text), session: (data.session as string | undefined) ?? null, open: false, answer: null });
+      }
+    return out.sort((a, b) => a.ts - b.ts).slice(-80);
   }
 
   /** A session for the UI: state glyph, labels, live or not (UI-5). */
@@ -480,7 +553,14 @@ export class Hub {
     switch (name) {
       case 'tcb_context': {
         const item = this.itemArg(row, undefined);
-        if (row.role !== 'step') return { item: this.describe(item) };
+        if (row.role !== 'step') {
+          // ENG-18: the coordinator leads the interview
+          const interview =
+            row.role === 'coordinator' && item.stage === INTERVIEW_STAGE && e.submitters.get(sid)
+              ? { brief: e.interviewPrompt(item), missing: e.interviewMissing(item), output: { fields: e.outputSchema(INTERVIEW_STAGE, item) } }
+              : undefined;
+          return { item: this.describe(item), interview };
+        }
         const run = e.store.stepRun(row.step_run as number);
         const stage = e.flow(item.version_id).stages[run?.stage ?? item.stage];
         const step = stage.steps.find((s) => s.id === run?.step);
@@ -507,6 +587,7 @@ export class Hub {
       }
       case 'tcb_submit': {
         const h = e.submitters.get(sid);
+        if (!h && row.role === 'coordinator') return { ok: false, message: 'nothing waits for a submission from the coordinator (only the interview does)' };
         if (!h) return { ok: false, message: 'this step is not waiting for a submission', retry_after_ms: 200 };
         try {
           return h({ outputs: args.outputs as Record<string, unknown>, outcome: args.outcome as string | undefined });
@@ -521,8 +602,11 @@ export class Hub {
         const to = String(args.to ?? '');
         const target = this.resolveTarget(item, to);
         if (!target) throw new OpError(404, `no session '${to}' on WI-${item.id}`);
-        const text = `[from ${row.name}] ${String(args.text ?? '')}`;
-        if (e.sessions.get(target.id)) e.sessions.write(target.id, `${text}\r`);
+        const raw = String(args.text ?? '');
+        const text = `[from ${row.name}] ${raw}`;
+        const keys = args.keys === true;
+        if (keys && !e.sessions.get(target.id)) throw new OpError(409, `session ${target.id} is not running`);
+        if (e.sessions.get(target.id)) e.sessions.write(target.id, keys ? raw : `${text}\r`);
         else if (target.role === 'coordinator') {
           this.queue(target.id, text, true);
           await this.wake(target.id);
@@ -530,7 +614,11 @@ export class Hub {
           // a message to an ended child starts a read-only helper resuming it
           return this.spawnHelper(row, item, text, target.agent_session);
         } else throw new OpError(409, `session ${target.id} is not running`);
-        for (const d of e.store.openDecisions(item.id)) if (d.kind === 'question' && d.data.from === target.id) e.store.closeDecision(d.id, 'answered', String(args.text), e.now());
+        // UI-13: what the coordinator passes on is recorded in the item's history and answers the
+        // agent's open question; for talk: required it counts as the owner talking to the agent
+        e.event(item.id, 'relayed', { from: row.name, to: target.name, session: target.id, text: raw, keys });
+        if (row.role === 'coordinator') e.store.patchSession(target.id, { last_input_at: e.now() });
+        if (!keys) for (const d of e.store.openDecisions(item.id)) if (d.kind === 'question' && d.data.from === target.id) e.store.closeDecision(d.id, 'answered', raw, e.now());
         e.changed(item.id);
         return { ok: true };
       }
@@ -547,6 +635,8 @@ export class Hub {
         await runOp(e, item.id, { action: 'ask', args: [q], reason: 'agent asks the owner', by: sid });
         return { ok: true };
       }
+      case 'tcb_decide':
+        return this.decideFor(row, args);
       case 'tcb_op':
         return this.agentOp(row, args, false);
       case 'tcb_propose':
@@ -584,8 +674,9 @@ export class Hub {
     return { ok: true, session: sid };
   }
 
-  /** Writer lock (AGT-6) and remote-command deny (SAF-3), asked by the PreToolUse hook. */
-  canEdit(row: SessionRow, args: Record<string, unknown>): { allow: boolean; reason?: string } {
+  /** Writer lock (AGT-6), remote-command deny (SAF-3) and the command mode (ENG-18, ENG-20), asked by
+   * the PreToolUse hook. `decision: 'allow'` tells Claude Code to run a command without its own prompt. */
+  canEdit(row: SessionRow, args: Record<string, unknown>): { allow: boolean; reason?: string; decision?: 'allow' | 'ask' } {
     const tool = String(args.tool ?? '');
     const command = String(args.command ?? '');
     if (tool === 'Bash' && command) {
@@ -599,6 +690,7 @@ export class Hub {
       if (!push && /\bgit\s+push\b/.test(command)) return { allow: false, reason: 'tcb: this agent may not push (give its actor push: true to allow it)' };
       if (!push && !network && /\bgit\s+(fetch|pull)\b/.test(command))
         return { allow: false, reason: 'tcb: this agent may not fetch or pull (give its actor push: true or network: true to allow it)' };
+      return this.commandCheck(row, command);
     }
     const editing = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool);
     if (!editing) return { allow: true };
@@ -612,6 +704,26 @@ export class Hub {
     return { allow: true };
   }
 
+  /** ENG-18, ENG-20: run the command, or refuse it with how to ask the owner once. */
+  private commandCheck(row: SessionRow, command: string): { allow: boolean; reason?: string; decision?: 'allow' | 'ask' } {
+    const item = row.item_id !== null ? this.e.store.item(row.item_id) : undefined;
+    if (!item) return { allow: true };
+    const perms = row.flags.permissions;
+    const readOnly = row.role === 'helper' || perms === 'read_only' || perms === 'review';
+    const part = needsPerson(command, this.e.commandPolicy(item, readOnly));
+    if (!part) return { allow: true, decision: 'allow' };
+    // in Claude's auto mode (AGT-2), auto mode's own check decides the rest
+    if (perms === 'auto' || perms === 'review') return { allow: true };
+    // a flow without command modes keeps Claude Code's own prompt for everything else
+    if (!this.e.hasCommandModes(item)) return { allow: true, decision: 'ask' };
+    const mode = this.e.commandMode(item) ?? 'none';
+    const how =
+      row.role === 'coordinator'
+        ? 'Ask the owner in your terminal; if they agree, run tcb_op allow_command with the command prefix and their words as owner_quote, then run it again.'
+        : 'Ask the owner once with tcb_ask (the command and why you need it), keep working on anything that does not depend on it, and run it again when the answer says it is allowed.';
+    return { allow: false, reason: `tcb: '${part.slice(0, 120)}' needs the owner's OK on WI-${item.id} (command mode: ${mode}). ${how}` };
+  }
+
   private countOwnAction(row: SessionRow, item: number | null, action: string, own: boolean) {
     const host = this.e.global().coordinator;
     if (own && host) {
@@ -620,6 +732,31 @@ export class Hub {
       if (n >= host.max_own_actions_per_hour) throw new OpError(429, `at most ${host.max_own_actions_per_hour} own actions per hour`);
     }
     this.e.store.addAgentAction(row.id, item, action, this.e.now());
+  }
+
+  /** UI-11, UI-12: the coordinator settles what waits on the owner, with the owner's words (AGT-8). */
+  decideFor(row: SessionRow, args: Record<string, unknown>) {
+    const item = this.itemArg(row, undefined);
+    const choice = String(args.choice ?? '');
+    const quote = String(args.owner_quote ?? '').trim();
+    if (!this.quoted(row, quote)) throw new OpError(403, "owner_quote must be the owner's own recent words in your terminal asking for this; ask the owner first");
+    const open = this.e.store.openDecisions(item.id).filter((d) => d.kind !== 'question' && (d.kind !== 'wait' || d.choices.length));
+    const d = args.decision !== undefined ? open.find((x) => x.id === Number(args.decision)) : open.find((x) => x.choices.includes(choice));
+    if (!d) throw new OpError(409, `WI-${item.id} has no open decision taking '${choice}' (open: ${open.map((x) => `${x.id} ${x.kind} ${x.ref} [${x.choices.join('|')}]`).join(', ') || 'none'})`);
+    try {
+      this.e.decide(d.id, choice, (args.comment as string | undefined) ?? null);
+    } catch (err) {
+      throw new OpError(400, (err as Error).message);
+    }
+    this.e.event(item.id, 'relayed', { from: row.name, to: d.ref, text: `the owner said "${quote}": ${choice}${args.comment ? ` (${String(args.comment)})` : ''}`, decision: d.id });
+    return { ok: true, item: this.describe(this.e.mustItem(item.id)) };
+  }
+
+  /** True when the quote is part of a line the owner typed in this session in the last hour (AGT-8). */
+  private quoted(row: SessionRow, quote: string): boolean {
+    if (row.adapter === 'shell' || quote.length < 2) return false;
+    const q = quote.toLowerCase();
+    return this.e.store.ownerPrompts(row.id, this.e.now() - 3_600_000).some((p) => p.toLowerCase().includes(q));
   }
 
   /** The owner's-word rule (AGT-8). */
@@ -638,10 +775,7 @@ export class Hub {
       }
       return true;
     })();
-    const canSeeOwner = row.adapter !== 'shell';
-    const quote = String(args.owner_quote ?? '').trim().toLowerCase();
-    const prompts = this.e.store.ownerPrompts(row.id, this.e.now() - 3_600_000).map((p) => p.toLowerCase());
-    const quoted = canSeeOwner && quote.length >= 3 && prompts.some((p) => p.includes(quote));
+    const quoted = this.quoted(row, String(args.owner_quote ?? '').trim());
     if (!propose && (harmless || quoted)) {
       this.countOwnAction(row, item.id, action, harmless && !quoted);
       const res = await runOp(this.e, item.id, { action, args: opArgs, opts, reason, by: row.id });

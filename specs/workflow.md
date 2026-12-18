@@ -16,7 +16,7 @@ The file has a fixed set of top-level keys, and a few of them are required.
 
 - Keys: `version` (1 or 2), `name`, `description`, `templates`, `variables`, `sources`, `actors`,
   `adapters`, `autonomy`, `limits`, `security`, `defaults`, `workflows`, `coordinator`, `naming`,
-  `stages`, `repos`, `hosts`, `interview`. Unknown keys are errors; `global` (the removed global agent) is an error that points to
+  `stages`, `repos`, `hosts`, `interview`, `commands` (ENG-18). Unknown keys are errors; `global` (the removed global agent) is an error that points to
   the CLI (CLI-3).
 - Required: `version`, `name`, at least one actor, one source and one stage. Version 2 also requires
   `coordinator`.
@@ -203,9 +203,10 @@ interview runs.
 
 - `repos.<name>`: `{remote: <host>:<owner>/<name>}` or `{path: <folder>}`, plus `base_branch`
   (REPO-1). `hosts.<id>`: `{kind: github, url}` (REPO-2); any other kind is refused (E111).
-- `interview`: `actor` (an agent; default the coordinator's actor), `prompt` (the flow's own
-  instructions, added to tcb's), `max_visits` (3). A stage with `needs` and no interview actor at
-  all is an error (E102).
+- `interview`: `actor` (an agent; default the coordinator's actor; used only when the item has no
+  coordinator, which otherwise leads the interview, ENG-16), `prompt` (the flow's own instructions,
+  added to tcb's), `max_visits` (3). A stage with `needs`, or `commands.ask` (ENG-18), and no
+  interview actor at all is an error (E102).
 - Verified by: `workflow: repos and hosts are read`, `workflow: unknown host kind is refused`,
   `workflow: needs without an interview actor is an error`
 

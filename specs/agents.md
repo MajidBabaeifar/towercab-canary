@@ -13,7 +13,8 @@ session they start) works through the CLI instead of a global agent (CLI-3).
 
 ### AGT-1 · Sessions in a terminal
 
-Every agent and script runs in its own terminal that a person can attach to and type into.
+Every agent and script runs in its own terminal that a person can watch; on an item with a
+coordinator, the person types only into the coordinator's (UI-13).
 
 - A PTY per session (`@homebridge/node-pty-prebuilt-multiarch`, so no compiler is needed); output
   is kept as a replay log under `run/sessions/<session>.log`.
@@ -24,7 +25,9 @@ Every agent and script runs in its own terminal that a person can attach to and 
 An adapter says how an agent CLI is started.
 
 - `claude`: Claude Code with tcb's MCP tools (pre-allowed: `permissions.allow: [mcp__tcb]`, since the
-  tools enforce AGT-8 themselves) and `--permission-mode` from `permissions`
+  tools enforce AGT-8 themselves), the item's command mode as more allow rules and, outside
+  Claude's `auto` mode, `permissions.disableAutoMode: "disable"` (ENG-18), and `--permission-mode`
+  from `permissions`
   (read_only → `default` with Edit, Write and NotebookEdit denied, edit → `acceptEdits`,
   review → Claude's `auto` mode with Edit, Write and NotebookEdit denied, for reviewers that run
   checks and read git history without stopping, auto → Claude's `auto` mode, where Claude's own
@@ -70,11 +73,15 @@ Idle, unviewed agents go to sleep and wake when needed.
 
 A step agent's question goes to the coordinator first, and to the person only if it can't answer.
 
-- It reaches Your move if the coordinator is down or does not answer within `relay_timeout`.
+- It reaches Your move if the coordinator is down or does not answer within `relay_timeout`. Even
+  then the person answers through the coordinator, which passes the answer on (UI-13).
 - A question closes when it is answered in the asking agent's terminal or by the coordinator, and also
   when the asking agent ends (its step finished, failed or was rerun), so an old question never stays
   in Your move. A restart of tcb does not close it: the agent resumes and still waits. Questions whose
   agent had already ended before tcb started are closed when it starts.
+- A step agent that stops at a prompt in its terminal is reported to the coordinator once, as a
+  `child_prompt` event informed like a child question, with the last lines of its screen; the
+  coordinator answers it with `tcb_message` and `keys: true`.
 - Verified by: `coordinator: child question relays to the person after timeout`,
   `coordinator: a question closes when its agent ends`
 
@@ -91,8 +98,13 @@ The coordinator can start a few read-only helpers, and edits only when no builde
 
 Agents talk to tcb through MCP tools served by `tcb mcp`.
 
-- Step agents: `tcb_context`, `tcb_submit`, `tcb_message`, local git. Coordinator: `tcb_item`, `tcb_op`,
-  `tcb_ask`, `tcb_propose`, `tcb_spawn`. The global agent and its tools are removed.
+- Step agents: `tcb_context`, `tcb_submit`, `tcb_message`, `tcb_ask`, local git. Coordinator:
+  `tcb_item`, `tcb_op`, `tcb_ask`, `tcb_propose`, `tcb_spawn`, `tcb_message`, `tcb_decide`, and
+  `tcb_submit` while it leads the interview (ENG-16). The global agent and its tools are removed.
+- `tcb_message {to, text, keys}` types `[from <name>] text` and Enter into the target, or with
+  `keys: true` the raw text alone (to answer a prompt). `tcb_decide {choice, comment, owner_quote,
+  decision}` settles an open approval, person step, proposal or held agent; it needs the owner's
+  words like any action beyond own initiative (AGT-8).
 - Verified by: `mcp: tools listed by role`
 
 ### AGT-8 · The owner's word
@@ -101,7 +113,8 @@ Agents may only do harmless things on their own; anything else needs the owner's
 
 - Own initiative: read, message, ask, note, rename, escalate, rerun failed steps, lower autonomy
   (`max_own_actions_per_hour`). Any other action must quote a recent owner prompt asking for it
-  (`owner_quote`, a line the person sent in that session in the last hour), or it becomes a
+  (`owner_quote`, part of a line, at least two characters, the person sent in that session in the
+  last hour), or it becomes a
   proposal the owner confirms or dismisses. `shell` agents cannot see owner prompts and always
   propose.
 - Verified by: `owner word: other actions need a quote or become a proposal`

@@ -1,6 +1,6 @@
-// The tcb page (UI-1..UI-9): items by section on the left; on the right the item's identity, a
-// decision card when it is your move, session tabs (Outputs, the coordinator's real terminal, step
-// agents and scripts) and the chosen view.
+// The tcb page (UI-1..UI-15): items by section on the left; on the right the item's identity, a box
+// saying what needs you (answered through the coordinator), session tabs (Outputs, the coordinator's
+// real terminal, step agents opening on their outputs) and the chosen view.
 
 import { render } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -52,7 +52,9 @@ type State = {
   your_move: number;
   counts: { working: number };
 };
-type Open = { id: number; kind: string; ref: string; prompt: string | null; choices: string[]; labels: Record<string, string>; comment: unknown; relayed: boolean; from: string | null };
+type Open = { id: number; kind: string; ref: string; prompt: string | null; choices: string[]; labels: Record<string, string>; comment: unknown; relayed: boolean; from: string | null; by: string | null };
+type Attention = { what: string; who: string; why: string | null; session: string | null };
+type Message = { ts: number; kind: 'question' | 'relayed'; from: string; to: string; text: string; session: string | null; open: boolean; answer: string | null };
 type StepView = {
   id: number;
   stage: string;
@@ -70,6 +72,7 @@ type StepView = {
   session: string | null;
   started_at: number;
   ended_at: number | null;
+  meaning: string;
 };
 type Detail = {
   id: string;
@@ -91,6 +94,9 @@ type Detail = {
   ask: string | null;
   context: { from: string | null; fromTitle: string | null; outcome: string | null; reason: string; text: string | null; question: string | null };
   open: Open[];
+  attention: Attention | null;
+  commands: { mode: string | null; modes: Record<string, string>; allowed: string[] };
+  messages: Message[];
   sessions: SessionView[];
   steps: StepView[];
   trail: { ts: number; stage: string; visit: number; reason: string }[];
@@ -125,10 +131,10 @@ function wsSend(m: unknown) {
   else queue.push(s);
 }
 
-/** #/<item>, #/<item>/outputs, #/<item>/<session> (UI-7). */
-function parseHash(): { item?: string; tab?: string } {
-  const [, a, b] = location.hash.split('/');
-  return a ? { item: decodeURIComponent(a), tab: b ? decodeURIComponent(b) : undefined } : {};
+/** #/<item>, #/<item>/outputs, #/<item>/<session>, #/<item>/<session>/terminal (UI-7, UI-14). */
+function parseHash(): { item?: string; tab?: string; terminal?: boolean } {
+  const [, a, b, c] = location.hash.split('/');
+  return a ? { item: decodeURIComponent(a), tab: b ? decodeURIComponent(b) : undefined, terminal: c === 'terminal' } : {};
 }
 
 function age(ts: number, now: number): string {
@@ -194,7 +200,7 @@ function SidebarRow({ r, sel, now, onClick }: { r: Row; sel: boolean; now: numbe
 
 // ------------------------------------------------------------ terminal
 
-function Term({ session, view }: { session: string; view?: SessionView }) {
+function Term({ session, view, back }: { session: string; view?: SessionView; back?: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [info, setInfo] = useState<{ live: boolean; ro: boolean; view?: SessionView }>({ live: true, ro: true, view });
   useEffect(() => {
@@ -254,10 +260,21 @@ function Term({ session, view }: { session: string; view?: SessionView }) {
     <div class="pane">
       <div class="chrome">
         <span>{v ? `${v.name} · ${v.adapter ?? v.role}${v.permissions ? ` · ${PERMISSION_NAMES[v.permissions] ?? v.permissions}` : ''}` : session}</span>
-        {info.ro && <span>read-only replay</span>}
+        {info.ro && <span>{info.live ? 'watch only' : 'read-only replay'}</span>}
         <span class="spacer" />
+        {back && (
+          <button class="link" onClick={back}>
+            ← outputs
+          </button>
+        )}
         <span>{session}</span>
       </div>
+      {info.ro && info.live && v && !host && (
+        <div class="note">
+          You can watch this agent here, but not type to it: what you type would not be seen by the coordinator. Answer through the coordinator, which
+          passes it on and records it.
+        </div>
+      )}
       <div class="term" ref={ref} />
       {!info.live && v?.glyph === 'asleep' && (
         <div class="overlay">
@@ -335,9 +352,10 @@ function Output({ name, value }: { name: string; value: unknown }) {
   );
 }
 
-function RunCard({ r, openSession }: { r: StepView; openSession: (s: string) => void }) {
+function RunCard({ r, openSession, now }: { r: StepView; openSession: (s: string) => void; now: number }) {
   const [raw, setRaw] = useState(false);
   const dur = r.ended_at ? age(r.started_at, r.ended_at) : null;
+  const when = r.ended_at ? `finished ${age(r.ended_at, now)} ago, took ${dur}` : `started ${age(r.started_at, now)} ago`;
   const pill = r.status === 'running' || r.status === 'queued' || r.status === 'waiting' ? 'run_' : r.status === 'failed' ? 'fail' : r.outcome && r.outcome !== 'pass' ? 'other' : 'pass';
   const label = r.status === 'passed' ? (r.outcome && r.outcome !== 'pass' ? r.outcome : 'done') : r.status;
   const outs = Object.entries(r.outputs).filter(([k]) => k !== 'outcome');
@@ -346,9 +364,9 @@ function RunCard({ r, openSession }: { r: StepView; openSession: (s: string) => 
       <div class="top">
         <span class="name">{r.step}</span>
         <span class="sub">
-          {r.actor ?? r.kind}
-          {r.attempt > 1 ? ` · try ${r.attempt}` : ''}
-          {dur ? ` · ${dur}` : ''}
+          {r.stage_title}
+          {r.visit > 1 ? ` (visit ${r.visit})` : ''} · {r.actor ?? r.kind}
+          {r.attempt > 1 ? ` · try ${r.attempt}` : ''} · {when}
         </span>
         <span class={`pill ${pill}`}>{label}</span>
         <span class="spacer" />
@@ -358,11 +376,12 @@ function RunCard({ r, openSession }: { r: StepView; openSession: (s: string) => 
           </button>
         )}
         {r.session && (
-          <button class="ghost" onClick={() => openSession(r.session as string)}>
-            Open terminal
+          <button class="ghost" onClick={() => openSession(`${r.session}/terminal`)}>
+            open terminal
           </button>
         )}
       </div>
+      <div class="meaning">{r.meaning}</div>
       {raw ? <pre>{JSON.stringify(r.outputs, null, 2)}</pre> : outs.map(([k, v]) => <Output name={k} value={v} />)}
       {r.error && <div class="err">{r.error}</div>}
     </div>
@@ -395,7 +414,71 @@ function DiffBlock({ item }: { item: string }) {
   );
 }
 
-function Outputs({ d, openSession }: { d: Detail; openSession: (s: string) => void }) {
+/** UI-13, UI-14: questions agents asked and what the coordinator passed on, oldest first. */
+function Conversation({ msgs, now }: { msgs: Message[]; now: number }) {
+  if (!msgs.length) return null;
+  return (
+    <div class="run">
+      <div class="top">
+        <span class="name">Questions and answers</span>
+        <span class="sub">agents ask the coordinator; it passes your answers on</span>
+      </div>
+      {msgs.map((m) => (
+        <div class={`msg ${m.kind}`}>
+          <span class="sub">
+            {m.from} → {m.to} · {age(m.ts, now)} ago
+            {m.kind === 'question' ? (m.open ? ' · waiting for an answer' : ' · answered') : ''}
+          </span>
+          <div class="body">{m.text}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** UI-14: an agent's tab opens on what it produced; its terminal is one link away. */
+function AgentView({ d, s, now, openSession, openTerminal }: { d: Detail; s: SessionView; now: number; openSession: (x: string) => void; openTerminal: () => void }) {
+  const base = s.name.split('/')[0];
+  const runs = d.steps.filter((r) => r.step === base && r.status !== 'skipped').slice().reverse();
+  const msgs = d.messages.filter((m) => m.session === s.id || m.from === s.name || m.to === s.name || m.from === base || m.to === base);
+  const question = msgs.filter((m) => m.kind === 'question').at(-1);
+  return (
+    <div class="outputs">
+      <div class="agent-h">
+        <G s={s.glyph} />
+        <span class="name">{s.name}</span>
+        <span class="sub">
+          {s.actor ?? s.role}
+          {s.permissions ? ` · ${PERMISSION_NAMES[s.permissions] ?? s.permissions}` : ''}
+          {d.commands.mode ? ` · commands: ${d.commands.mode}` : ''}
+        </span>
+        <span class="spacer" />
+        <button class="link" onClick={openTerminal} title="Watch its live terminal">
+          open terminal
+        </button>
+      </div>
+      {question && (
+        <div class={`run ${question.open ? 'asking' : ''}`}>
+          <div class="top">
+            <span class="name">Latest question</span>
+            <span class="sub">
+              {age(question.ts, now)} ago · {question.open ? 'waiting for an answer through the coordinator' : 'answered'}
+            </span>
+          </div>
+          <div class="body">{question.text}</div>
+          {question.answer && <div class="meaning">Answer passed on: {question.answer}</div>}
+        </div>
+      )}
+      {runs.length === 0 && !question && <div class="sub">{s.role === 'helper' ? 'A helper of the coordinator; it reports in the coordinator.' : 'Nothing produced yet.'}</div>}
+      {runs.map((r) => (
+        <RunCard r={r} openSession={openSession} now={now} />
+      ))}
+      <Conversation msgs={msgs} now={now} />
+    </div>
+  );
+}
+
+function Outputs({ d, openSession, now }: { d: Detail; openSession: (s: string) => void; now: number }) {
   // group step runs by stage entry, newest first; the current entry and the one before it open
   const groups = useMemo(() => {
     const m = new Map<number, StepView[]>();
@@ -405,6 +488,9 @@ function Outputs({ d, openSession }: { d: Detail; openSession: (s: string) => vo
   const [openG, setOpenG] = useState<Record<number, boolean>>({});
   return (
     <div class="outputs">
+      <div class="sub intro">
+        What this item's steps produced, newest first. Each card says which step made it, when, and what it meant for the item.
+      </div>
       <DiffBlock item={d.id} />
       {groups.length === 0 && <div class="sub">No step has run yet.</div>}
       {groups.map(([entry, runs], i) => {
@@ -421,156 +507,44 @@ function Outputs({ d, openSession }: { d: Detail; openSession: (s: string) => vo
               </span>
               {!open && <span>{failed ? '· ended with a problem' : '· ok'}</span>}
             </div>
-            {open && runs.slice().reverse().map((r) => <RunCard r={r} openSession={openSession} />)}
+            {open && runs.slice().reverse().map((r) => <RunCard r={r} openSession={openSession} now={now} />)}
           </div>
         );
       })}
+      <Conversation msgs={d.messages} now={now} />
     </div>
   );
 }
 
-// ------------------------------------------------------------ decision card (UI-4)
+// ------------------------------------------------------------ the box (UI-11, UI-12)
 
-function DecisionCard({ d, refresh, openSession }: { d: Detail; refresh: () => void; openSession: (s: string) => void }) {
-  const [err, setErr] = useState('');
-  const [commentFor, setCommentFor] = useState<{ dec: Open; choice: string } | null>(null);
-  const [comment, setComment] = useState('');
-  const [ask, setAsk] = useState('');
-  const act = async (fn: () => Promise<unknown>) => {
-    setErr('');
-    try {
-      await fn();
-      refresh();
-    } catch (e) {
-      setErr((e as Error).message);
-    }
-  };
-  const decide = (dec: Open, choice: string, text?: string) => act(() => api('POST', `/api/items/${d.id}/decide`, { decision: dec.id, choice, comment: text ?? null, rev: d.rev }));
-  const needsComment = (dec: Open, c: string) => dec.comment === 'required' || (typeof dec.comment === 'object' && dec.comment !== null && ((dec.comment as { required_if?: string[] }).required_if ?? []).includes(c));
-  const pick = (dec: Open, c: string) => (needsComment(dec, c) ? (setCommentFor({ dec, choice: c }), setComment('')) : decide(dec, c));
+/** What needs you and which agent it concerns. You answer in the coordinator's terminal; the box
+ * goes away once the coordinator has passed your answer on. */
+function AttentionBox({ d, openSession }: { d: Detail; openSession: (s: string) => void }) {
+  const a = d.attention;
+  if (!a) return null;
   const coord = d.sessions.find((s) => s.role === 'coordinator');
-  const sendAsk = () => coord && ask.trim() && act(() => api('POST', `/api/sessions/${coord.id}/send`, { text: ask }).then(() => setAsk('')));
-
-  const approval = d.open.find((o) => o.kind === 'approval');
-  const person = d.open.find((o) => o.kind === 'person');
-  const held = d.open.find((o) => o.kind === 'held' || o.kind === 'complete');
-  const proposal = d.open.find((o) => o.kind === 'proposal');
-  const question = d.open.find((o) => o.kind === 'question' && o.relayed);
-  const waitP = d.open.find((o) => o.kind === 'wait' && o.choices.length);
-  const blocked = d.status === 'blocked';
-  if (d.section !== 'your_move' && !waitP) return null;
-
-  let what = d.reason;
-  let why: preact.ComponentChildren = null;
-  let buttons: preact.ComponentChildren = null;
-  const ctx = d.context;
-  const whyLine = ctx.fromTitle ? (
-    <>
-      Came from <b>{ctx.fromTitle}</b> ({ctx.outcome}){ctx.text ? <>: {ctx.text}</> : null}
-    </>
-  ) : ctx.reason ? (
-    <>{ctx.reason}</>
-  ) : null;
-  const choiceButtons = (dec: Open, primary?: string) =>
-    dec.choices.map((c) => (
-      <button class={c === primary ? 'primary' : ''} onClick={() => pick(dec, c)}>
-        {dec.labels[c] ?? c}
-        {needsComment(dec, c) ? '…' : ''}
-      </button>
-    ));
-  const waiting = d.sessions.find((s) => s.glyph === 'needs_you');
-  if (waiting && !blocked) {
-    what = `${waiting.role === 'coordinator' ? 'The coordinator' : waiting.name} waits for you in its terminal`;
-    why = d.reason;
-    buttons = (
-      <button class="primary" onClick={() => openSession(waiting.id)}>
-        Open its terminal
-      </button>
-    );
-  } else if (blocked) {
-    what = 'Blocked';
-    why = d.blocked_reason;
-    buttons = (
-      <button class="primary" onClick={() => act(() => api('POST', `/api/items/${d.id}/op`, { action: 'resume', reason: 'resumed from the page', rev: d.rev }))}>
-        Resume
-      </button>
-    );
-  } else if (approval) {
-    what = `${d.stage_title}: approve?`;
-    why = approval.prompt ?? whyLine;
-    buttons = choiceButtons(approval, 'approve');
-  } else if (person) {
-    what = `${d.stage_title}: where next?`;
-    why = whyLine ?? person.prompt;
-    buttons = choiceButtons(person);
-  } else if (proposal) {
-    what = 'An agent proposes an action';
-    why = proposal.prompt;
-    buttons = (
-      <>
-        <button class="primary" onClick={() => decide(proposal, 'confirm')}>
-          Confirm
-        </button>
-        <button onClick={() => decide(proposal, 'dismiss')}>Dismiss</button>
-      </>
-    );
-  } else if (held) {
-    what = held.kind === 'held' ? 'The agent finished while you were typing' : `${held.ref} is finished?`;
-    why = held.prompt;
-    buttons = (
-      <button class="primary" onClick={() => decide(held, 'done')}>
-        Done
-      </button>
-    );
-  } else if (question) {
-    what = `${question.ref} asks`;
-    why = question.prompt;
-    buttons = question.from ? (
-      <button class="primary" onClick={() => openSession(question.from as string)}>
-        Answer in its terminal
-      </button>
-    ) : null;
-  } else if (d.ask) {
-    what = 'The coordinator asks you';
-    why = d.ask;
-  } else if (waitP) {
-    what = `${d.stage_title}: waiting`;
-    why = 'You can settle this wait yourself:';
-    buttons = choiceButtons(waitP);
-  }
   return (
-    <div class={`card ${blocked ? 'blocked' : ''}`}>
+    <div class={`card ${d.status === 'blocked' ? 'blocked' : ''}`}>
       <div class="ask">
-        <span class="what">{what}</span>
+        <span class="what">{a.what}</span>
+        <span class="who">concerns {a.who}</span>
       </div>
-      {why && <div class="why">{why}</div>}
-      {commentFor ? (
-        <div class="comment">
-          <input
-            autoFocus
-            value={comment}
-            placeholder={`Why ${commentFor.choice}? The builder reads this.`}
-            onInput={(e) => setComment((e.target as HTMLInputElement).value)}
-            onKeyDown={(e) => e.key === 'Enter' && comment.trim() && decide(commentFor.dec, commentFor.choice, comment).then(() => setCommentFor(null))}
-          />
-          <button class="primary" disabled={!comment.trim()} onClick={() => decide(commentFor.dec, commentFor.choice, comment).then(() => setCommentFor(null))}>
-            {commentFor.dec.labels[commentFor.choice] ?? commentFor.choice}
+      {a.why && <div class="why">{a.why}</div>}
+      <div class="actions">
+        {coord ? (
+          <a class="link" href={`#/${d.id}/${coord.id}`}>
+            Answer in the coordinator →
+          </a>
+        ) : (
+          <span class="sub">This flow has no coordinator: answer with the tcb command.</span>
+        )}
+        {a.session && (
+          <button class="link" onClick={() => openSession(`${a.session}/terminal`)}>
+            watch its terminal
           </button>
-          <button class="ghost" onClick={() => setCommentFor(null)}>
-            Cancel
-          </button>
-        </div>
-      ) : (
-        <div class="actions">
-          {buttons}
-          {coord && (
-            <div class="grow">
-              <input value={ask} placeholder="Ask the coordinator…" onInput={(e) => setAsk((e.target as HTMLInputElement).value)} onKeyDown={(e) => e.key === 'Enter' && sendAsk()} />
-            </div>
-          )}
-        </div>
-      )}
-      {err && <div class="error" style={{ padding: '6px 0 0' }}>{err}</div>}
+        )}
+      </div>
     </div>
   );
 }
@@ -603,6 +577,11 @@ function Header({ d, refresh, levels, notes }: { d: Detail; refresh: () => void;
       <span class="chip" title={notes[d.autonomy] ? `autonomy ${d.autonomy}: ${notes[d.autonomy]}` : 'autonomy'}>
         {d.autonomy}
       </span>
+      {d.commands.mode && (
+        <span class="chip" title={`commands: ${d.commands.modes[d.commands.mode] ?? d.commands.mode}${d.commands.allowed.length ? `\nalso allowed: ${d.commands.allowed.join(', ')}` : ''}`}>
+          commands: {d.commands.mode}
+        </span>
+      )}
       <span class="spacer" />
       {!final && (
         <div class="menu">
@@ -707,6 +686,7 @@ function App() {
     return [...coord, ...others];
   }, [detail, route.tab]);
   const decisionOpen = !!detail && detail.section === 'your_move' && detail.open.some((o) => ['approval', 'person'].includes(o.kind));
+  const coordTab = tabs.find((t) => t.role === 'coordinator');
   const tab = route.tab ?? (decisionOpen ? 'outputs' : (tabs.find((t) => t.role === 'coordinator')?.id ?? 'outputs'));
   const openSession = (s: string) => detail && go(`/${detail.id}/${s}`);
 
@@ -804,7 +784,7 @@ function App() {
           {detail ? (
             <>
               <Header d={detail} refresh={() => void load()} levels={state?.workflow?.levels ?? []} notes={state?.workflow?.level_notes ?? {}} />
-              <DecisionCard d={detail} refresh={() => void load()} openSession={openSession} />
+              <AttentionBox d={detail} openSession={openSession} />
               <div class="tabs">
                 <div class={`tab ${tab === 'outputs' ? 'sel' : ''}`} onClick={() => go(`/${detail.id}/outputs`)}>
                   Outputs
@@ -817,7 +797,13 @@ function App() {
                   </div>
                 ))}
               </div>
-              {tab === 'outputs' ? <Outputs d={detail} openSession={openSession} /> : <Term key={tab} session={tab} view={tabView} />}
+              {tab === 'outputs' ? (
+                <Outputs d={detail} openSession={openSession} now={now} />
+              ) : tabView && (tabView.role === 'step' || tabView.role === 'helper') && !route.terminal && tabView.id !== coordTab?.id ? (
+                <AgentView d={detail} s={tabView} now={now} openSession={openSession} openTerminal={() => go(`/${detail.id}/${tabView.id}/terminal`)} />
+              ) : (
+                <Term key={tab} session={tab} view={tabView} back={route.terminal ? () => go(`/${detail.id}/${tab}`) : undefined} />
+              )}
             </>
           ) : (
             <div class="empty">

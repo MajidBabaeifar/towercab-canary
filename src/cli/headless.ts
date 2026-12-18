@@ -141,7 +141,7 @@ the tcb home, and \`--json\` for machine-readable output.
 - \`tcb send WI-3 "text"\` types a line into the coordinator (\`--child <step>\` for a step agent).
 - \`tcb op WI-3 <action> [args] --reason r\`: resume, goto <stage>, rerun <step>, set_autonomy <level>,
   escalate, note, cancel, standing_order <stage> <choice> (add --for all to remember
-  the answer for every item), and more.
+  the answer for every item), command_mode <mode>, allow_command <prefix>, and more.
 - \`tcb op --all upgrade --reason r\` moves every active item to the latest flow after a fix to it,
   one line per item; every other action takes one item.
 - \`tcb validate\` checks the workflow file; \`tcb reload\` loads it into the running server.

@@ -1,5 +1,6 @@
 // Operator actions (ENG-15) and sections (ENG-14).
 
+import { INTERVIEW_STAGE } from '../config/load.ts';
 import { FINAL, type Item } from '../store.ts';
 import type { Engine } from './engine.ts';
 import { entryContext } from './explain.ts';
@@ -23,6 +24,8 @@ export const OP_ACTIONS = [
   'standing_order_clear',
   'upgrade',
   'reopen',
+  'command_mode',
+  'allow_command',
 ] as const;
 export type OpAction = (typeof OP_ACTIONS)[number];
 
@@ -233,6 +236,23 @@ export async function runOp(e: Engine, id: number, req: OpRequest): Promise<Item
       });
       break;
     }
+    case 'command_mode': {
+      // ENG-18: change how freely the item's agents may run commands
+      need(1, '<mode>');
+      const modes = Object.keys(wf.commands.modes);
+      if (!wf.commands.modes[args[0]]) throw new OpError(400, `unknown command mode '${args[0]}' (modes: ${modes.join(', ') || 'none in this flow'})`);
+      e.store.patchItem(id, { commands: { ...item.commands, mode: args[0] } }, now());
+      log();
+      break;
+    }
+    case 'allow_command': {
+      // ENG-20: the owner allows a command (by prefix) for every agent of this item
+      need(1, '<command prefix>');
+      const prefix = args.join(' ').trim();
+      e.store.patchItem(id, { commands: { ...item.commands, allowed: [...new Set([...(item.commands.allowed ?? []), prefix])] } }, now());
+      log();
+      break;
+    }
     case 'stop': {
       need(1, '<session>');
       const s = e.store.session(args[0]);
@@ -303,7 +323,9 @@ export function sectionOf(e: Engine, item: Item, coordinatorDown = false): { sec
     const s = r.session_id ? e.store.session(r.session_id) : undefined;
     const live = r.session_id ? e.sessions.get(r.session_id) : undefined;
     const step = wf.stages[r.stage]?.steps.find((x) => x.id === r.step);
-    if (step?.session?.talk === 'required' && !s?.last_input_at && r.status === 'running') return { section: 'your_move', reason: `talk to ${r.step}` };
+    // ENG-18: the coordinator leads the interview in its own terminal
+    if (r.stage === INTERVIEW_STAGE && s?.role === 'coordinator') return { section: 'your_move', reason: 'the coordinator interviews you before work starts' };
+    if (step?.session?.talk === 'required' && !s?.last_input_at && r.status === 'running') return { section: 'your_move', reason: `talk to ${r.step} through the coordinator` };
     const patterns = (s?.flags.prompt_patterns as string[] | undefined) ?? [];
     if (live && waitsForPerson(live.tail, patterns)) return { section: 'your_move', reason: withAsk(`${r.step} waits for a permission`, live.screen()) };
     const idle = e.clock.ms(step?.idle_timeout ?? e.global().defaults.idle_timeout);

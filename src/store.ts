@@ -36,6 +36,8 @@ export interface Item {
   ask: string | null;
   escalate: number;
   held: string | null;
+  /** ENG-18: the command mode chosen for this item and the commands the person allowed on it */
+  commands: { mode?: string; allowed?: string[] };
   rev: number;
   created_at: number;
   updated_at: number;
@@ -108,7 +110,7 @@ CREATE TABLE IF NOT EXISTS items (
   autonomy TEXT, route TEXT, stage TEXT, step_idx INTEGER DEFAULT 0, gate_idx INTEGER DEFAULT 0, entry INTEGER DEFAULT 0,
   version_id INTEGER, repo TEXT, base_branch TEXT, branch TEXT, workspace TEXT, stage_base TEXT,
   fields TEXT, labels TEXT, carried TEXT DEFAULT '{}', blocked_reason TEXT, standing_orders TEXT DEFAULT '{}',
-  ask TEXT, escalate INTEGER DEFAULT 0, held TEXT, rev INTEGER DEFAULT 1, created_at INTEGER, updated_at INTEGER);
+  ask TEXT, escalate INTEGER DEFAULT 0, held TEXT, commands TEXT DEFAULT '{}', rev INTEGER DEFAULT 1, created_at INTEGER, updated_at INTEGER);
 CREATE TABLE IF NOT EXISTS visits (item_id INTEGER, stage TEXT, count INTEGER, PRIMARY KEY (item_id, stage));
 CREATE TABLE IF NOT EXISTS trail (id INTEGER PRIMARY KEY, item_id INTEGER, ts INTEGER, stage TEXT, visit INTEGER, reason TEXT);
 CREATE TABLE IF NOT EXISTS step_runs (
@@ -131,7 +133,7 @@ CREATE TABLE IF NOT EXISTS item_sections (item_id INTEGER PRIMARY KEY, section T
 `;
 
 const JSON_COLS: Record<string, string[]> = {
-  items: ['fields', 'labels', 'carried', 'standing_orders'],
+  items: ['fields', 'labels', 'carried', 'standing_orders', 'commands'],
   step_runs: ['outputs'],
   decisions: ['choices', 'data'],
   sessions: ['flags'],
@@ -153,6 +155,9 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
     this.db.exec(SCHEMA);
+    // columns added after a database was made
+    const cols = (this.db.prepare('PRAGMA table_info(items)').all() as { name: string }[]).map((c) => c.name);
+    if (!cols.includes('commands')) this.db.exec("ALTER TABLE items ADD COLUMN commands TEXT DEFAULT '{}'");
   }
   close() {
     this.db.close();
@@ -271,8 +276,8 @@ export class Store {
   addTrail(item: number, stage: string, visit: number, reason: string, now: number): number {
     return this.insert('trail', { item_id: item, ts: now, stage, visit, reason });
   }
-  trail(item: number): { ts: number; stage: string; visit: number; reason: string }[] {
-    return this.db.prepare('SELECT ts, stage, visit, reason FROM trail WHERE item_id = ? ORDER BY id').all(item) as never;
+  trail(item: number): { id: number; ts: number; stage: string; visit: number; reason: string }[] {
+    return this.db.prepare('SELECT id, ts, stage, visit, reason FROM trail WHERE item_id = ? ORDER BY id').all(item) as never;
   }
 
   // step runs
