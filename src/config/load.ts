@@ -9,6 +9,7 @@ import type {
   Access,
   HostDef,
   InterviewDef,
+  CommandsDef,
   LevelDef,
   RepoDef,
   ActorDef,
@@ -50,6 +51,7 @@ const TOP_KEYS = [
   'repos',
   'hosts',
   'interview',
+  'commands',
 ];
 /** Keys kept for later versions of tcb; using them now is E900. */
 const RESERVED_KEYS = ['plugins', 'hooks', 'triggers', 'secrets', 'schedules', 'teams', 'remotes'];
@@ -352,7 +354,8 @@ function build(raw0: Obj, ctx: Ctx): Workflow {
   lintWorkflow(ctx, stages, workflows);
   const hosts = buildHosts(ctx, raw.hosts);
   const repos = buildRepos(ctx, raw.repos, hosts);
-  const interview = buildInterview(ctx, raw.interview, stages, actors, coordinator);
+  const commands = buildCommands(ctx, raw.commands);
+  const interview = buildInterview(ctx, raw.interview, stages, actors, coordinator, commands);
   if (interview) stages[INTERVIEW_STAGE] = interviewStage(interview);
   // WF-16: what a level passes must be an approval id or a stage id with an approval
   const approvals = new Set<string>();
@@ -385,7 +388,37 @@ function build(raw0: Obj, ctx: Ctx): Workflow {
     repos,
     hosts,
     interview,
+    commands,
   };
+}
+
+/** ENG-18: the command modes the person picks from and the default. */
+function buildCommands(ctx: Ctx, v: unknown): CommandsDef {
+  const out: CommandsDef = { modes: {}, ask: false };
+  if (v === undefined) return out;
+  if (!isObj(v)) {
+    ctx.err(['commands'], 'E103', 'must be a mapping {modes, default, ask}');
+    return out;
+  }
+  keys(ctx, ['commands'], v, ['modes', 'default', 'ask']);
+  if (v.modes !== undefined && !isObj(v.modes)) ctx.err(['commands', 'modes'], 'E103', 'must be a mapping of mode ids');
+  for (const [id, m] of Object.entries(isObj(v.modes) ? v.modes : {})) {
+    const p = ['commands', 'modes', id];
+    if (!isObj(m)) {
+      ctx.err(p, 'E103', 'must be a mapping {description, allow}');
+      continue;
+    }
+    keys(ctx, p, m, ['description', 'allow']);
+    const allow = m.allow === '*' ? '*' : strList(ctx, [...p, 'allow'], m.allow);
+    out.modes[id] = { description: str(ctx, [...p, 'description'], m.description) ?? id, allow };
+  }
+  const ids = Object.keys(out.modes);
+  out.default = str(ctx, ['commands', 'default'], v.default);
+  if (out.default && !out.modes[out.default]) ctx.err(['commands', 'default'], 'E104', `unknown mode '${out.default}' (modes: ${ids.join(', ') || 'none'})`);
+  if (ids.length && !out.default) ctx.err(['commands', 'default'], 'E102', 'is required when modes are listed');
+  out.ask = bool(ctx, ['commands', 'ask'], v.ask, ids.length > 1);
+  if (out.ask && ids.length < 2) ctx.err(['commands', 'ask'], 'E103', 'needs at least two modes to choose from');
+  return out;
 }
 
 /** REPO-2 */
@@ -440,8 +473,15 @@ function buildRepos(ctx: Ctx, v: unknown, hosts: Record<string, HostDef>): Recor
   return out;
 }
 
-/** ENG-16: the interview runs only when a stage has needs. */
-function buildInterview(ctx: Ctx, v: unknown, stages: Record<string, StageDef>, actors: Record<string, ActorDef>, coordinator: AgentHostDef | undefined): InterviewDef | undefined {
+/** ENG-16: the interview runs only when a stage has needs, or the person picks the command mode (ENG-18). */
+function buildInterview(
+  ctx: Ctx,
+  v: unknown,
+  stages: Record<string, StageDef>,
+  actors: Record<string, ActorDef>,
+  coordinator: AgentHostDef | undefined,
+  commands: CommandsDef,
+): InterviewDef | undefined {
   const o = isObj(v) ? v : {};
   if (v !== undefined && !isObj(v)) ctx.err(['interview'], 'E103', 'must be a mapping {actor, prompt, max_visits}');
   keys(ctx, ['interview'], o, ['actor', 'prompt', 'max_visits']);
@@ -455,9 +495,10 @@ function buildInterview(ctx: Ctx, v: unknown, stages: Record<string, StageDef>, 
   const mv = o.max_visits ?? 3;
   if (!(Number.isInteger(mv) && (mv as number) > 0)) ctx.err(['interview', 'max_visits'], 'E103', 'must be a positive integer');
   const needy = Object.values(stages).find((s) => Object.keys(s.needs).length);
-  if (!needy) return undefined;
+  if (!needy && !commands.ask) return undefined;
   if (!actor) {
-    ctx.err(['interview'], 'E102', `stage '${needy.id}' has needs, so an interview actor is required: set interview.actor or a coordinator`);
+    const why = needy ? `stage '${needy.id}' has needs` : 'commands.ask is on';
+    ctx.err(['interview'], 'E102', `${why}, so an interview actor is required: set interview.actor or a coordinator`);
     return undefined;
   }
   return { actor, prompt, max_visits: Number(mv) };

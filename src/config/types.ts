@@ -222,8 +222,24 @@ export interface Workflow {
   repos: Record<string, RepoDef>;
   /** REPO-2: git hosts beyond the built-in github */
   hosts: Record<string, HostDef>;
-  /** ENG-16: set when any stage has needs */
+  /** ENG-16: set when any stage has needs, or when the interview asks for the command mode */
   interview?: InterviewDef;
+  /** ENG-18, ENG-20: how freely agents may run commands */
+  commands: CommandsDef;
+}
+
+/** ENG-18: a way agents may run commands on an item, chosen once per item. */
+export interface CommandModeDef {
+  description: string;
+  /** command prefixes that run without the person, or '*' for any command in the workspace */
+  allow: string[] | '*';
+}
+
+export interface CommandsDef {
+  modes: Record<string, CommandModeDef>;
+  default?: string;
+  /** the interview asks the person for the mode */
+  ask: boolean;
 }
 
 export interface RepoDef {

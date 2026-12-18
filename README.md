@@ -66,7 +66,7 @@ ask it to.
 | Stage | Runs its steps in order, then its gate, then follows an edge based on the outcome. |
 | Step | An agent, a script, a person, parallel actors, or a polling wait. |
 | Gate | Conditions after the steps: check, verdict, any, approval. |
-| Coordinator | One supervising agent per item. Across items you use the CLI (or a Claude session using it). |
+| Coordinator | One supervising agent per item, and the only terminal you type into: it asks you what agents need and passes your answers on. Across items you use the CLI (or a Claude session using it). |
 | Autonomy level | Defined in the file with a description and the approvals it passes on its own. |
 | Needs, interview | What a stage needs from a ticket; tcb's interview asks for anything missing before work starts. |
 | Repository | A name from the flow, `github:owner/name`, or a folder. tcb clones remotes into its cache and fetches before each task. |

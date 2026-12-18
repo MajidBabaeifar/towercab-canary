@@ -45,6 +45,8 @@ export interface LaunchInput {
   disallowed: string[];
   /** commands the flow lets agents run without asking, on top of SAFE_COMMANDS (ENG-20) */
   allowed?: string[];
+  /** ENG-18: Claude Code allow rules from the item's command mode */
+  allowRules?: string[];
   mockFile?: string;
   role: string;
   /** SAF-5: this session may push, fetch, pull and use gh */
@@ -112,7 +114,13 @@ export function buildLaunch(i: LaunchInput): Launch {
       if (perms === 'read_only' || perms === 'review') deny.push(...EDIT_TOOLS);
       const settings = {
         // tcb's own tools are always allowed: they enforce the owner's-word rule themselves (AGT-8)
-        permissions: { allow: ['mcp__tcb', ...[...SAFE_COMMANDS, ...(i.allowed ?? [])].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`])], deny },
+        // ENG-18, ENG-20: harmless commands and what the item's command mode allows run without
+        // asking; a session outside Claude's auto mode is never offered auto mode
+        permissions: {
+          allow: [...new Set(['mcp__tcb', ...[...SAFE_COMMANDS, ...(i.allowed ?? [])].flatMap((c) => [`Bash(${c}:*)`, `Bash(${c})`]), ...(i.allowRules ?? [])])],
+          deny,
+          ...(PERMISSION_MODE[perms] === 'auto' ? {} : { disableAutoMode: 'disable' }),
+        },
         hooks: {
           PreToolUse: [{ matcher: '.*', hooks: [{ type: 'command', command: `${shq(process.execPath)} ${NODE_ARGS.join(' ')} ${shq(TCB_MAIN)} hook pretool` }] }],
         },

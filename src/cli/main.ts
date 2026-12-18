@@ -179,7 +179,7 @@ async function attach(home: string, session: string, ro: boolean) {
     ws.once('open', () => res());
     ws.once('error', () => rej(new NoServer(`no tcb server answers at ${c.base}`)));
   });
-  ws.send(JSON.stringify({ t: 'attach', session, ro }));
+  ws.send(JSON.stringify({ t: 'attach', session, ro, direct: true }));
   const stdin = process.stdin;
   const resize = () => ws.send(JSON.stringify({ t: 'resize', cols: process.stdout.columns, rows: process.stdout.rows }));
   await new Promise<void>((res) => {
@@ -301,10 +301,16 @@ async function hookPretool() {
     headers: { authorization: `Bearer ${process.env.TCB_TOKEN}`, 'x-tcb-session': process.env.TCB_SESSION ?? '', 'content-type': 'application/json' },
     body: JSON.stringify({ tool: ev.tool_name, command: ev.tool_input?.command }),
   }).catch(() => null);
-  const res = (await r?.json().catch(() => null)) as { allow?: boolean; reason?: string } | null;
+  const res = (await r?.json().catch(() => null)) as { allow?: boolean; reason?: string; decision?: string } | null;
   if (res && res.allow === false) {
     process.stderr.write(`${res.reason ?? 'tcb: not allowed'}\n`);
     process.exit(2);
+  }
+  // ENG-18: a command the item's mode allows runs without Claude Code's own prompt; without command
+  // modes anything not harmless gets Claude Code's prompt, as before
+  if (res?.decision === 'allow' || res?.decision === 'ask') {
+    const why = res.decision === 'allow' ? 'tcb: allowed by the command mode' : 'tcb: this flow has no command modes, so Claude Code asks';
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: res.decision, permissionDecisionReason: why } })}\n`);
   }
 }
 

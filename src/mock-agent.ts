@@ -67,9 +67,20 @@ async function lines(onLine: (l: string) => Promise<void> | void) {
 async function host() {
   const who = role === 'global' ? 'global agent' : role === 'helper' ? 'helper' : 'coordinator';
   console.log(`[mock ${who}] ready. Type to talk; informs from tcb appear here.\r`);
-  await lines((l) => {
+  await lines(async (l) => {
     console.log(`[mock ${who}] noted: ${l.slice(0, 200)}\r`);
+    if (role === 'coordinator' && /interview/i.test(l)) await interview();
   });
+}
+
+/** ENG-18: a mock coordinator answers the interview from the item's mock.interview, else with examples. */
+async function interview() {
+  const ctx = (await tool('tcb_context')) as { item?: { fields?: Record<string, unknown> }; interview?: { output: { fields: Record<string, unknown> } } };
+  if (!ctx.interview) return;
+  const m = (ctx.item?.fields?.mock as Record<string, { outputs?: Record<string, unknown> }> | undefined)?.interview;
+  const fields = { ...(schemaExample(ctx.interview.output.fields) as Record<string, unknown>), ...((m?.outputs?.fields as Record<string, unknown> | undefined) ?? {}) };
+  const r = await tool('tcb_submit', { outputs: { fields } });
+  console.log(`[mock coordinator] interview: ${String(r.message ?? r.error ?? '')}\r`);
 }
 
 async function step() {

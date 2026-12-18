@@ -1,0 +1,301 @@
+// UI-11..UI-15, ENG-18..ENG-20: the person talks only to the coordinator, agents stop rarely, and
+// waiting on the person costs no step time.
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import WebSocket from 'ws';
+import { needsPerson, HARMLESS } from '../src/commands.ts';
+import { loadWorkflowFile } from '../src/config/load.ts';
+import { boot, tmpHome, until, wf } from './helpers.ts';
+
+const MODES = `security:
+  agent_allowed_commands: [make demo]
+commands:
+  default: approve
+  modes:
+    approve: { description: Approve each command }
+    read_only: { description: Read-only commands run freely, allow: [npm ci] }
+    workspace: { description: Run freely inside the workspace, allow: '*' }
+`;
+const files = { 'mocks/ask.yaml': '- ask: which table?\n- sleep: 600000\n' };
+const policy = { allow: [] as string[], harmless: HARMLESS, granted: [] as string[] };
+
+test('commands: harmless commands never need the person', () => {
+  for (const c of ['git status', 'git log --oneline -5', 'git diff --stat main', 'cat README.md | head -20', 'grep -rn "a|b" src', 'npm test', 'npx tsc -p .', 'ls -la && git status 2>&1'])
+    assert.equal(needsPerson(c, policy), null, c);
+  assert.equal(needsPerson('rm -rf build', policy), 'rm -rf build');
+  assert.equal(needsPerson('git status && git reset --hard', policy), 'git reset --hard');
+  assert.equal(needsPerson('git add -A && git commit -m wip', policy), null);
+});
+
+test('commands: a command that writes or runs something else is not harmless', () => {
+  assert.equal(needsPerson('cat a > b', policy), 'cat a > b');
+  assert.equal(needsPerson('echo $(rm -rf x)', policy), 'echo $(rm -rf x)');
+  assert.equal(needsPerson('find . -name x -delete', policy), 'find . -name x -delete');
+  assert.equal(needsPerson('grep x f 2>/dev/null', policy), null);
+  assert.equal(needsPerson('rm -rf build', { ...policy, granted: ['rm -rf build'] }), null);
+  assert.equal(needsPerson('anything at all', { ...policy, allow: '*' }), null);
+});
+
+test('workflow: command modes are read', () => {
+  const ok = loadWorkflowFile(tmpHome(wf(`${MODES}actors:\n  agent: { adapter: mock }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n`)));
+  assert.ok(ok.workflow, ok.diagnostics.map((d) => d.message).join('; '));
+  assert.equal(ok.workflow.commands.default, 'approve');
+  assert.equal(ok.workflow.commands.ask, true);
+  assert.equal(ok.workflow.commands.modes.workspace.allow, '*');
+  assert.ok(ok.workflow.interview, 'asking for the mode turns the interview on');
+  const bad = loadWorkflowFile(tmpHome(wf(`commands: { default: nope, modes: { a: { description: A } } }\nactors:\n  agent: { adapter: mock }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n`)));
+  assert.ok(bad.diagnostics.some((d) => /unknown mode 'nope'/.test(d.message)));
+});
+
+test('engine: the interview asks for the command mode', async () => {
+  const b = await boot(tmpHome(wf(`${MODES}actors:\n  agent: { adapter: mock }\n  hold: { run: "sleep 30" }\nstages:\n  - { id: build, title: Build, steps: [{ id: x, actor: hold }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'pick a mode', fields: { mock: { interview: { outputs: { fields: { commands: 'workspace' } } } } } });
+    assert.equal(it.stage, '@interview');
+    // the coordinator leads it: the interview step runs in the coordinator's session
+    await until(() => b.store.stepRuns(it.id).find((r) => r.step === 'interview')?.session_id === b.hub.coordId(it.id), 5000, 'interview in the coordinator');
+    assert.match(b.hub.describe(b.e.mustItem(it.id)).reason, /coordinator interviews you/);
+    const ready = await until(() => {
+      const cur = b.e.mustItem(it.id);
+      return cur.stage === 'build' ? cur : undefined;
+    }, 15_000, 'build after the interview');
+    assert.equal(ready.commands.mode, 'workspace');
+    assert.equal(b.e.commandMode(ready), 'workspace');
+  } finally {
+    await b.close();
+  }
+});
+
+test('security: the command mode decides which commands run', async () => {
+  const b = await boot(tmpHome(wf(`${MODES.replace('modes:', 'ask: false\n  modes:')}actors:\n  agent: { adapter: mock, permissions: edit }\n  reader: { adapter: mock }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'modes' });
+    const sid = b.hub.coordId(it.id);
+    await until(() => b.store.session(sid));
+    const step = { ...(b.store.session(sid) as NonNullable<ReturnType<typeof b.store.session>>), role: 'step' as const, flags: { permissions: 'edit' } };
+    const check = (command: string, row = step) => b.hub.canEdit(row, { tool: 'Bash', command });
+    // the flow's default: approve each command, harmless ones and the flow's own additions excepted
+    assert.deepEqual(check('git status'), { allow: true, decision: 'allow' });
+    assert.equal(check('make demo').allow, true);
+    assert.equal(check('npm ci').allow, false);
+    const op = async (action: string, args: string[]) => {
+      const { runOp } = await import('../src/engine/ops.ts');
+      await runOp(b.e, it.id, { action: action as never, args, reason: 'test' });
+    };
+    await op('command_mode', ['read_only']);
+    assert.equal(check('npm ci').allow, true);
+    assert.equal(check('npm ci > out.txt').allow, false);
+    await op('command_mode', ['workspace']);
+    assert.equal(check('rm -rf build && make').allow, true);
+    // a read-only session keeps to harmless commands even when the mode allows everything
+    assert.equal(check('rm -rf build', { ...step, flags: { permissions: 'read_only' } }).allow, false);
+    // remote tools stay denied whatever the mode (SAF-3)
+    assert.equal(check('curl https://example.com').allow, false);
+    await op('command_mode', ['approve']);
+    await op('allow_command', ['rm', '-rf', 'build']);
+    assert.equal(check('rm -rf build').allow, true);
+    await assert.rejects(op('command_mode', ['nope']), /unknown command mode/);
+  } finally {
+    await b.close();
+  }
+});
+
+test('security: a refused command tells the agent to ask once through the coordinator', async () => {
+  const b = await boot(tmpHome(wf(`${MODES}actors:\n  agent: { adapter: mock, permissions: edit }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'refused', fields: { mock: { interview: { outputs: { fields: { commands: 'approve' } } } } } });
+    const sid = b.hub.coordId(it.id);
+    await until(() => b.store.session(sid));
+    const row = { ...(b.store.session(sid) as NonNullable<ReturnType<typeof b.store.session>>), role: 'step' as const, flags: { permissions: 'edit' } };
+    const r = b.hub.canEdit(row, { tool: 'Bash', command: 'npm publish' });
+    assert.equal(r.allow, false);
+    assert.match(r.reason ?? '', /needs the owner's OK/);
+    assert.match(r.reason ?? '', /ask the owner once with tcb_ask/i);
+    assert.match(r.reason ?? '', /keep working/);
+    // agents are told the owner reads only the coordinator
+    const stage = b.e.flow(it.version_id).stages.a;
+    assert.match(b.e.agentPrompt(b.e.mustItem(it.id), stage, { ...stage.steps[0], id: 'x', output: {} } as never), /owner reads only the coordinator/);
+  } finally {
+    await b.close();
+  }
+});
+
+test('engine: time waiting on the person does not count against the step timeout', async () => {
+  const home = tmpHome(wf(`actors:\n  agent: { adapter: mock }\n  asker: { adapter: mock, mock: mocks/wait.yaml }\nstages:\n  - { id: a, steps: [{ id: x, actor: asker, prompt: prompts/p.md, timeout: PT30S, output: { report: schemas/report.json } }] }\n`), {
+    'mocks/wait.yaml': '- ask: which table?\n- sleep: 60000\n- {}\n',
+  });
+  const b = await boot(home, { scale: 10 });
+  try {
+    const it = b.e.create({ title: 'slow owner' });
+    // the limit is 3 s here; the agent waits 6 s on its open question and still passes
+    const run = await until(() => b.store.stepRuns(it.id).find((r) => r.step === 'x' && ['passed', 'failed'].includes(r.status)), 30_000, 'the step to end');
+    assert.equal(run.status, 'passed', run.error ?? '');
+  } finally {
+    await b.close();
+  }
+});
+
+test('coordinator: a relayed answer closes the question, is recorded and clears the box', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\n  asker: { adapter: mock, mock: mocks/ask.yaml }\nstages:\n  - { id: a, steps: [{ id: x, actor: asker, prompt: prompts/p.md }] }\n`).replace('hibernate_after: PT1H', 'hibernate_after: PT1H, relay_timeout: PT0.1S'), files));
+  try {
+    const it = b.e.create({ title: 'relay' });
+    const coord = b.hub.coordId(it.id);
+    await until(() => b.store.openDecisions(it.id).find((d) => d.kind === 'question' && d.data.relayed), 10_000, 'a relayed question');
+    const before = b.hub.describe(b.e.mustItem(it.id));
+    assert.equal(before.attention?.what, 'x asks');
+    assert.equal(before.attention?.who, 'x');
+    await b.hub.tool(coord, 'tcb_message', { to: 'x', text: 'use the 2024 table' });
+    const after = b.hub.describe(b.e.mustItem(it.id));
+    assert.equal(after.open.some((d) => d.kind === 'question'), false);
+    assert.notEqual(after.attention?.what, 'x asks');
+    const relayed = after.messages.find((m) => m.kind === 'relayed');
+    assert.equal(relayed?.text, 'use the 2024 table');
+    assert.equal(after.messages.find((m) => m.kind === 'question')?.answer, 'use the 2024 table');
+    // the coordinator's own question goes away once the owner answers it in the coordinator
+    await b.hub.tool(coord, 'tcb_ask', { question: 'ship it today?' });
+    assert.equal(b.hub.describe(b.e.mustItem(it.id)).attention?.what, 'The coordinator asks you');
+    await until(() => b.e.sessions.get(coord));
+    b.hub.personInput(coord, 'yes, today\r');
+    assert.equal(b.e.mustItem(it.id).ask, null);
+  } finally {
+    await b.close();
+  }
+});
+
+test("coordinator: tcb_decide settles an approval with the owner's words", async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\nstages:\n  - { id: a, title: Approve it, gate: [{ approval: { id: G1 } }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'approve' });
+    const coord = b.hub.coordId(it.id);
+    await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'approval'));
+    const box = b.hub.describe(b.e.mustItem(it.id)).attention;
+    assert.equal(box?.what, 'Approve it: approve?');
+    await assert.rejects(b.hub.tool(coord, 'tcb_decide', { choice: 'approve', owner_quote: 'go ahead' }), /owner's own recent words/);
+    await until(() => b.e.sessions.get(coord));
+    b.hub.personInput(coord, 'looks good, go ahead\r');
+    await b.hub.tool(coord, 'tcb_decide', { choice: 'approve', owner_quote: 'go ahead' });
+    await until(() => b.e.mustItem(it.id).status === 'done', 5000, 'done');
+    assert.equal(b.hub.describe(b.e.mustItem(it.id)).attention, null);
+    assert.ok(b.store.events(it.id).some((e) => e.type === 'relayed' && /go ahead/.test(String((e.data as { text: string }).text))));
+  } finally {
+    await b.close();
+  }
+});
+
+test('server: the page cannot type into a step agent', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\n  asker: { adapter: mock, mock: mocks/ask.yaml }\nstages:\n  - { id: a, steps: [{ id: x, actor: asker, prompt: prompts/p.md }] }\n`), files));
+  try {
+    const it = b.e.create({ title: 'watch' });
+    const step = await until(() => b.store.sessions(it.id).find((s) => s.role === 'step' && b.e.sessions.get(s.id)));
+    const attach = (session: string, direct = false) =>
+      new Promise<boolean>((res, rej) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${b.srv.port}/ws?token=${b.srv.token}`);
+        ws.on('open', () => ws.send(JSON.stringify({ t: 'attach', session, direct })));
+        ws.on('message', (raw) => {
+          const m = JSON.parse(String(raw)) as { t: string; ro?: boolean };
+          if (m.t !== 'replay') return;
+          ws.close();
+          res(!!m.ro);
+        });
+        ws.on('error', rej);
+      });
+    assert.equal(await attach(step.id), true, 'a step agent is watch-only in the page');
+    assert.equal(await attach(b.hub.coordId(it.id)), false, 'the coordinator takes input');
+    assert.equal(await attach(step.id, true), false, 'tcb attach still reaches it from a shell');
+  } finally {
+    await b.close();
+  }
+});
+
+test('explain: an output says what it meant for the item', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\nstages:\n  - { id: a, title: Build, steps: [{ id: x, actor: agent, prompt: prompts/p.md, output: { report: schemas/report.json } }] }\n  - { id: b, title: Approve it, gate: [{ approval: { id: G1 } }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'meaning' });
+    await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'approval'), 10_000, 'the approval');
+    const d = b.hub.describe(b.e.mustItem(it.id));
+    const run = d.steps.find((r) => r.step === 'x');
+    assert.equal(run?.meaning, 'It finished, so the item went to Approve it.');
+    assert.equal(run?.stage_title, 'Build');
+    // the box names the agent whose work waits for approval
+    assert.equal(d.attention?.who, 'x');
+  } finally {
+    await b.close();
+  }
+});
+
+test('security: a flow without command modes keeps Claude Code own prompts', async () => {
+  const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock, permissions: edit }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'no modes' });
+    assert.equal(it.stage, 'a', 'no interview without modes or needs');
+    const sid = b.hub.coordId(it.id);
+    await until(() => b.store.session(sid));
+    const row = { ...(b.store.session(sid) as NonNullable<ReturnType<typeof b.store.session>>), role: 'step' as const, flags: { permissions: 'edit' } };
+    const check = (command: string) => b.hub.canEdit(row, { tool: 'Bash', command });
+    // harmless commands still run without a prompt (ENG-20), including recording work on the branch
+    assert.deepEqual(check('git status'), { allow: true, decision: 'allow' });
+    assert.deepEqual(check('git add -A && git commit -m wip'), { allow: true, decision: 'allow' });
+    // anything else goes to Claude Code's own prompt, as before command modes existed
+    for (const c of ['npm install', 'mkdir -p build', 'touch x', 'cat a > b']) assert.deepEqual(check(c), { allow: true, decision: 'ask' }, c);
+    // remote tools stay denied (SAF-3)
+    assert.equal(check('curl https://example.com').allow, false);
+  } finally {
+    await b.close();
+  }
+});
+
+test('security: push and fetch stay denied whatever the command mode', async () => {
+  const b = await boot(tmpHome(wf(`${MODES.replace('default: approve', 'default: workspace').replace('modes:', 'ask: false\n  modes:')}actors:\n  agent: { adapter: mock, permissions: edit }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'free' });
+    const sid = b.hub.coordId(it.id);
+    await until(() => b.store.session(sid));
+    const row = { ...(b.store.session(sid) as NonNullable<ReturnType<typeof b.store.session>>), role: 'step' as const, flags: { permissions: 'edit' } };
+    const check = (command: string) => b.hub.canEdit(row, { tool: 'Bash', command });
+    assert.equal(b.e.commandMode(b.e.mustItem(it.id)), 'workspace');
+    assert.deepEqual(check('rm -rf build'), { allow: true, decision: 'allow' });
+    const git = (sub: string) => `git ${sub}`;
+    for (const c of [git('push origin main'), `git status && ${git('fetch')}`, git('pull'), git(['cl', 'one x'].join('')), 'gh pr list']) {
+      const r = check(c);
+      assert.equal(r.allow, false, c);
+      assert.equal(r.decision, undefined, c);
+    }
+  } finally {
+    await b.close();
+  }
+});
+
+test('adapters: claude settings carry the command mode and turn auto mode off', async () => {
+  const { buildLaunch } = await import('../src/adapters.ts');
+  const { runOp } = await import('../src/engine/ops.ts');
+  const b = await boot(tmpHome(wf(`${MODES.replace('modes:', 'ask: false\n  modes:')}actors:\n  agent: { adapter: mock, permissions: edit }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'launch' });
+    const settings = (allowRules: string[]) => {
+      const argv = buildLaunch({
+        actor: { id: 'a', kind: 'agent', adapter: 'claude', permissions: 'edit', args: [], per_level: {}, env: {}, push: false, network: false, secrets: false, keep_env: [] },
+        adapter: 'claude',
+        level: 'a2',
+        prompt: 'do it',
+        home: '/h',
+        env: {},
+        disallowed: [],
+        role: 'step',
+        allowRules,
+      }).argv;
+      return JSON.parse(argv[argv.indexOf('--settings') + 1]) as { permissions: { allow: string[]; disableAutoMode: string } };
+    };
+    const approve = settings(b.e.allowRules(b.e.mustItem(it.id), false));
+    assert.equal(approve.permissions.disableAutoMode, 'disable');
+    assert.ok(approve.permissions.allow.includes('mcp__tcb'));
+    assert.ok(approve.permissions.allow.includes('Bash(git status:*)'));
+    assert.ok(approve.permissions.allow.includes('Bash(make demo:*)'), "the flow's own harmless commands");
+    assert.ok(!approve.permissions.allow.includes('Bash'));
+    await runOp(b.e, it.id, { action: 'command_mode', args: ['workspace'], reason: 'test' });
+    assert.ok(settings(b.e.allowRules(b.e.mustItem(it.id), false)).permissions.allow.includes('Bash'));
+    assert.ok(!settings(b.e.allowRules(b.e.mustItem(it.id), true)).permissions.allow.includes('Bash'), 'a read-only session never gets every command');
+  } finally {
+    await b.close();
+  }
+});
