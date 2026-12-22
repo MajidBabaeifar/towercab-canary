@@ -222,6 +222,9 @@ export class Engine extends EventEmitter {
       const v = this.store.version(versionId);
       if (!v) throw new Error(`workflow version ${versionId} is missing`);
       wf = JSON.parse(v.json) as Workflow;
+      // ENG-12: a version saved by an older tcb lacks the settings added since
+      wf.commands ??= { modes: {}, ask: false };
+      wf.security.agent_allowed_commands ??= [];
       this.flows.set(versionId, wf);
     }
     return wf;
