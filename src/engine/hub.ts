@@ -344,9 +344,11 @@ export class Hub {
     for (const d of this.e.store.openDecisions()) {
       if (d.kind !== 'question' || d.data.relayed) continue;
       const item = this.e.store.item(d.item_id);
-      const coordLive = item ? !!this.e.sessions.get(this.coordId(item.id)) || this.e.store.session(this.coordId(item.id))?.state === 'hibernated' : false;
-      // AGT-5: only a coordinator that starts with every item gets the first try at a question
-      if ((d.due_at && now >= d.due_at) || !coordLive || this.e.global().coordinator?.start !== 'always') {
+      // AGT-5: only a coordinator that starts with every item gets the first try at a question; one
+      // that is still starting counts as there, one that crashed or ended does not
+      const row = item ? this.e.store.session(this.coordId(item.id)) : undefined;
+      const down = !!row && !this.e.sessions.get(row.id) && row.state !== 'hibernated';
+      if ((d.due_at && now >= d.due_at) || down || this.e.global().coordinator?.start !== 'always') {
         this.e.store.patchDecision(d.id, { data: { ...d.data, relayed: true } });
         this.e.changed(d.item_id);
       }
@@ -429,7 +431,8 @@ export class Hub {
     if (!row || !body) throw new OpError(400, 'nothing to send');
     if (!this.e.sessions.get(sid)) throw new OpError(409, `${row.name} is not running, so it cannot read a message`);
     const now = this.e.now();
-    this.e.sessions.type(sid, body.includes('\n') ? `\x1b[200~${body}\x1b[201~` : body, true);
+    // a whole message, not someone mid-sentence: it must not hold back an agent that is finishing (ENG-6)
+    this.e.sessions.type(sid, body.includes('\n') ? `\x1b[200~${body}\x1b[201~` : body);
     this.e.store.patchSession(sid, { last_input_at: now });
     this.e.store.addOwnerPrompt(sid, body.replace(/\s+/g, ' '), now);
     if (row.item_id === null) return;
