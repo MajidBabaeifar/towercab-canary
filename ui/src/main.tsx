@@ -214,6 +214,7 @@ function App() {
   const [dialog, setDialog] = useState<'new' | 'palette' | 'help' | null>(null);
   const [theme, setTheme] = useState(localStorage.getItem('tcb.theme') ?? 'auto');
   const [filter, setFilter] = useState('');
+  const [railOpen, setRailOpen] = useState(false);
   // when you last looked at each item and at the home page, kept in this browser (UI-21)
   const [seen, setSeen] = useState(readSeen);
   const since = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
@@ -376,7 +377,10 @@ function App() {
   const canNotify = typeof Notification !== 'undefined' && Notification.permission === 'default';
   return (
     <div class="shell">
-      <aside class="rail" style={{ width: `${width}px` }}>
+      <button class="rail-toggle" onClick={() => setRailOpen(!railOpen)} aria-label="Show or hide the list of items" aria-expanded={railOpen}>
+        ☰{(state?.your_move ?? 0) > 0 && <span class="count you">{state?.your_move}</span>}
+      </button>
+      <aside class={`rail ${railOpen ? 'open' : ''}`} style={{ width: `${width}px` }} onClick={(e) => (e.target as HTMLElement).closest('a') && setRailOpen(false)}>
         <div class="brand">
           <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
             <path d="M8 3h8l2 6H6l2-6Z" fill="currentColor" opacity=".9" />

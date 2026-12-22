@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { formatDiagnostic } from '../config/load.ts';
 import type { Engine } from '../engine/engine.ts';
-import { stageTitle } from '../engine/explain.ts';
+import { ENTER_AFTER_MS } from '../sessions.ts';
+import { activityOf, notable, stageTitle } from '../engine/explain.ts';
 
 /** SAF-1: the token of the last start, so open windows keep working after a restart. */
 function keptToken(runDir: string): string | null {
@@ -225,12 +226,16 @@ export class WfServer {
         return { ok: true };
       }
       if (c === 'send' && method === 'POST') {
-        const text = String(body.text ?? '') + (body.submit === false ? '' : '\r');
-        if (!this.hub.personInput(b, text)) {
+        const text = String(body.text ?? '');
+        const submit = body.submit !== false;
+        const first = text || (submit ? '\r' : '');
+        if (!this.hub.personInput(b, first)) {
           await this.hub.wake(b);
           await new Promise((r) => setTimeout(r, 300));
-          if (!this.hub.personInput(b, text)) throw new OpError(409, `session ${b} is not running`);
+          if (!this.hub.personInput(b, first)) throw new OpError(409, `session ${b} is not running`);
         }
+        // AGT-12: Enter is its own keystroke, after the text
+        if (text && submit) setTimeout(() => this.hub.personInput(b, '\r'), ENTER_AFTER_MS).unref();
         return { ok: true };
       }
     }
@@ -290,7 +295,7 @@ export class WfServer {
       reason: s.reason,
       progress: this.e.progress(item),
       rev: item.rev,
-      repo: item.repo,
+      repo: item.repo ? item.repo.replace(/\.git$/, '') : null,
       created_at: item.created_at,
     };
   }
@@ -319,6 +324,17 @@ export class WfServer {
       inbox: sections[0].items.map((r) => this.hub.describe(e.mustItem(r.id))),
       running: [...sections[1].items, ...sections[2].items].map((r) => this.brief(r.id)),
       finished: sections[3].items.filter((r) => !r.old).slice(0, 8).map((r) => this.brief(r.id)),
+      // UI-18: what a person coming back would want to know, across items, newest first
+      feed: rows
+        .filter((r) => !r.old && e.now() - r.updated_at < 3 * 86_400_000)
+        .flatMap((r) => {
+          const it = e.mustItem(r.id);
+          return activityOf(e.flow(it.version_id), e.store.events(it.id).slice(-80), (sid) => e.store.session(sid)?.name ?? sid)
+            .filter(notable)
+            .map((a) => ({ ...a, item: r.key, title: r.title }));
+        })
+        .sort((a, b) => b.ts - a.ts)
+        .slice(0, 40),
       system: {
         agents: live.filter((x) => x && x.role !== 'coordinator').length,
         max_agents: g?.limits.max_running_sessions ?? 0,

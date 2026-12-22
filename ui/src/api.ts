@@ -40,7 +40,9 @@ export type SessionView = {
   started_at: number;
   ended_at: number | null;
   exit_code: number | null;
+  usage: Usage | null;
 };
+export type Usage = { output: number; input: number; cached: number; turns: number; model?: string | null };
 export type Attention = {
   kind: 'blocked' | 'prompt' | 'approval' | 'person' | 'proposal' | 'held' | 'question' | 'ask' | 'interview' | 'talk' | 'idle' | 'other';
   what: string;
@@ -108,6 +110,7 @@ export type Detail = {
   description: string | null;
   acceptance: string | null;
   coordinator: { configured: boolean; started: boolean };
+  usage: Usage & { agent_ms: number; known: boolean };
 };
 export type Brief = {
   id: string;
@@ -134,6 +137,7 @@ export type State = {
   your_move: number;
   counts: { working: number };
   inbox: Detail[];
+  feed: (Activity & { item: string; title: string })[];
   running: Brief[];
   finished: Brief[];
   system: {
@@ -220,5 +224,20 @@ export function day(ts: number, now: number): string {
   if (same(d, n)) return 'Today';
   if (same(d, new Date(now - 86400000))) return 'Yesterday';
   return d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' });
+}
+export function tokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
+}
+export function span(ms: number): string {
+  const m = Math.round(ms / 60000);
+  if (m < 1) return 'under a minute';
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+/** Text for a one-line list: web addresses shortened to what they point at. */
+export function plain(text: string): string {
+  return text.replace(/https?:\/\/github\.com\/[^/\s]+\/([^/\s]+)\/pull\/(\d+)\S*/g, '$1 #$2').replace(/https?:\/\/(\S+?)[.,;:]?(?=\s|$)/g, '$1');
 }
 export const repoName = (r: string | null) => (r ? (r.split(/[/:]/).at(-1) ?? r) : null);

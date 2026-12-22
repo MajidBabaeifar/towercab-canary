@@ -2,7 +2,7 @@
 // then four views: Overview (the digest), Changes (the diff), Agents (terminals), History.
 
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import { ago, age, api, clock, day, go, repoName, type Activity, type Detail, type Message, type SessionView, type State, type StepView } from './api.ts';
+import { ago, age, api, clock, day, go, repoName, span, tokens, type Activity, type Detail, type Message, type SessionView, type State, type StepView } from './api.ts';
 import { Md } from './md.tsx';
 import { NeedsCard } from './needs.tsx';
 import { Act, Dot, Empty, Fold, Modal, sectionDot, Stepper, toast } from './parts.tsx';
@@ -133,6 +133,11 @@ function Header({ d, state, reload, now }: { d: Detail; state: State | null; rel
             {l.label} ↗
           </a>
         ))}
+        {d.usage.agent_ms > 60000 && (
+          <span class="used" title={d.usage.known ? `Agents worked ${span(d.usage.agent_ms)} in all. They wrote ${d.usage.output.toLocaleString()} tokens over ${d.usage.turns} turns and read ${(d.usage.input + d.usage.cached).toLocaleString()} (${d.usage.cached.toLocaleString()} of them from cache).` : `Agents worked ${span(d.usage.agent_ms)} in all.`}>
+            {span(d.usage.agent_ms)} of agent time{d.usage.known ? ` · ${tokens(d.usage.output)} tokens written` : ''}
+          </span>
+        )}
       </div>
       <Stepper progress={d.progress} />
       {spec && <OpDialog d={d} spec={spec} onClose={() => setSpec(null)} reload={reload} />}
@@ -458,6 +463,11 @@ function Agents({ d, session, now, reload }: { d: Detail; session?: string; now:
               <div class="muted">
                 {roleText(s)} · {s.live ? `running ${age(s.started_at, now).replace('now', 'just now')}` : s.ended_at ? `ended ${ago(s.ended_at, now)}` : s.glyph}
               </div>
+              {s.usage && s.usage.turns > 0 && (
+                <div class="muted" title={`${s.usage.model ?? 'model unknown'} · read ${(s.usage.input + s.usage.cached).toLocaleString()} tokens`}>
+                  {s.usage.turns} turns · {tokens(s.usage.output)} tokens written
+                </div>
+              )}
             </div>
           </a>
         ))}

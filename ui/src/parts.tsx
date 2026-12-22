@@ -104,7 +104,7 @@ export function Fold({ children, lines = 9 }: { children: ComponentChildren; lin
   });
   return (
     <div class="fold">
-      <div ref={ref} class={open ? '' : 'folded'} style={open ? undefined : { maxHeight: `${lines * 1.55}em` }}>
+      <div ref={ref} class={open ? '' : long ? 'folded long' : 'folded'} style={open ? undefined : { maxHeight: `${lines * 1.55}em` }}>
         {children}
       </div>
       {(long || open) && (

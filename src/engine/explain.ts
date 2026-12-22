@@ -158,15 +158,26 @@ export function attentionOf(a: AttentionInput): Attention | null {
 }
 
 /** The last thing a step of the item reported, for lists (UI-19). */
-export function summaryOf(runs: StepRun[]): string | null {
-  for (const r of runs.slice().reverse()) {
-    if (r.status !== 'passed') continue;
-    for (const v of Object.values(r.outputs)) {
-      const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
-      if (o && typeof o.summary === 'string' && o.summary) return o.summary;
+export function summaryOf(runs: StepRun[], isAgent: (r: StepRun) => boolean = () => true): string | null {
+  const of = (list: StepRun[]) => {
+    for (const r of list.slice().reverse()) {
+      if (r.status !== 'passed') continue;
+      for (const v of Object.values(r.outputs)) {
+        const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
+        if (o && typeof o.summary === 'string' && o.summary) return o.summary;
+      }
     }
-  }
-  return null;
+    return null;
+  };
+  // what an agent wrote says more than a script's one line ("… is merged")
+  return of(runs.filter(isAgent)) ?? of(runs);
+}
+
+/** UI-18: what happened across items lately that a person coming back would want to know. */
+export function notable(a: Activity): boolean {
+  if (a.who === 'you') return false;
+  // what waits for the person is on its card already, so the feed leaves it out
+  return a.tone === 'bad' || a.text === 'Done' || a.text === 'Dropped' || a.text === 'Cancelled' || a.text.startsWith('gave the verdict');
 }
 
 /** Web links the item's steps reported (a pull request, a preview), newest first, each once (UI-19). */

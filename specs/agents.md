@@ -143,6 +143,26 @@ with Escape, so a message typed to the agent is never lost in it.
   never closed or answered.
 - Verified by: `adapters: a Claude dialog that asks nothing about the work is recognised`
 
+### AGT-12 · Enter is its own keystroke
+
+A message tcb types to an agent is sent, not left sitting in the agent's input field.
+
+- A terminal UI such as Claude Code takes a burst of text that ends in Enter as a paste and leaves
+  it unsent. So everything tcb types for someone (a reply, a message between agents, informs, `tcb
+  send`) is the text first and Enter 250 ms later, as a keystroke of its own.
+- Verified by: `sessions: a typed line gets its Enter as a separate keystroke`
+
+### AGT-11 · What agents used
+
+An item shows how long its agents worked and how many tokens they wrote.
+
+- For the `claude` adapter, tcb reads the conversation file Claude Code keeps for each session and
+  sums it, counting each model message once: tokens written, tokens read, tokens read from cache,
+  turns and the model. It is kept with the session when it ends, since the workspace may be removed
+  later. A conversation that several steps continued is counted once per item. Other adapters show
+  time only. tcb never sees a bill, so it shows tokens and time, not money.
+- Verified by: `usage: a Claude conversation file is summed, each model message once`
+
 ## Decisions
 
 - The coordinator is on call (2026-12-22). One coordinator per item, started with the item, meant

@@ -56,6 +56,8 @@ The header says what the item is and where it stands.
   (ENG-18), and the links its steps reported (UI-19).
 - Under it, the stages of the item's route in order, each done, current or still to come; a small
   amber dot marks a stage where you decide.
+- At the end of the line, how long the item's agents worked and how many tokens they wrote
+  (AGT-11); each agent's own count is in the Agents view.
 - An Actions menu with: Try again (when blocked), Run a step again, Move to another stage, Change
   how much it does alone, Use the latest flow, Add a note, Cancel this item. Each opens a small
   form with the choices to pick from and an optional reason; none uses a browser prompt.
@@ -220,8 +222,11 @@ The home page is what you read when you come back: what needs you, what is movin
   Then Recently finished: up to eight, each with its last report and first link.
 - At the bottom: agents running out of the most allowed, steps waiting for a slot, when each
   polled source was last checked (or why it failed), and the flow's name and version.
-- `GET /api/state` carries it: `inbox` (full item views), `running` and `finished` (briefs) and
-  `system`.
+- When you come back, While you were away lists up to eight things that happened across items
+  since you last looked at this page: items that finished, failed or were blocked, and verdicts.
+  What waits for you is left out, since its card is right below.
+- `GET /api/state` carries it: `inbox` (full item views), `running` and `finished` (briefs),
+  `feed` and `system`.
 - Verified by: `explain: the history reads as sentences, with links and the last summary`
 
 ### UI-19 · An item at a glance
@@ -276,10 +281,18 @@ The page has a dark and a light theme.
   choice is remembered in the browser. Terminals stay dark in both.
 - Verified by: `manual: switch the theme`
 
+### UI-25 · Narrow windows
+
+The page stays usable in a narrow window, such as half a screen.
+
+- Under 820 px the rail becomes a drawer opened by a button at the top right, which also shows
+  how many items need you; choosing an item closes it. Cards and tables stack in one column.
+- Verified by: `manual: narrow the window to half the screen`
+
 ## Out of scope
 
 - Several people on one tcb, sign-in, roles: one person runs it on their own machine (SAF-1).
-- Cost and token counts: tcb starts agent CLIs and does not see their billing.
+- Money: tcb starts agent CLIs and does not see their billing. It shows tokens and time (AGT-11).
 
 ## Decisions
 

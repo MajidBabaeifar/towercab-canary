@@ -2,11 +2,15 @@
 // waiting on the person costs no step time.
 
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import WebSocket from 'ws';
 import { noisePatterns } from '../src/adapters.ts';
 import { needsPerson, HARMLESS } from '../src/commands.ts';
 import { waitsForPerson } from '../src/engine/ops.ts';
+import { usageOfFile } from '../src/usage.ts';
 import { loadWorkflowFile } from '../src/config/load.ts';
 import { boot, tmpHome, until, wf } from './helpers.ts';
 
@@ -277,6 +281,8 @@ test('explain: the history reads as sentences, with links and the last summary',
     assert.equal(state.finished[0].summary, d.summary);
     assert.equal(state.finished[0].links[0].label, 'Pull request #12');
     assert.equal(state.inbox.length, 0);
+    // and what a person coming back would want to know, newest first
+    assert.deepEqual(state.feed.map((a) => `${a.item} ${a.text}`), ['WI-1 Done']);
   } finally {
     await b.close();
   }
@@ -372,4 +378,14 @@ test('adapters: claude settings carry the command mode and turn auto mode off', 
   } finally {
     await b.close();
   }
+});
+
+test('usage: a Claude conversation file is summed, each model message once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tcb-usage-'));
+  const file = join(dir, 'c.jsonl');
+  const msg = (id: string, out: number) => JSON.stringify({ type: 'assistant', message: { id, model: 'claude-x', usage: { input_tokens: 2, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: out } } });
+  // Claude Code writes one line per content block, so a message appears more than once
+  writeFileSync(file, [msg('m1', 50), msg('m1', 50), JSON.stringify({ type: 'user', message: { content: 'hi' } }), 'not json "usage"', msg('m2', 70)].join('\n'));
+  assert.deepEqual(usageOfFile(file), { output: 120, input: 204, cached: 2000, turns: 2, model: 'claude-x' });
+  assert.equal(usageOfFile(join(dir, 'missing.jsonl')), null);
 });

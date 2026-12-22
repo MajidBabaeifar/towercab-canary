@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { runOp } from '../src/engine/ops.ts';
 import { smallest } from '../src/server/server.ts';
+import { Sessions } from '../src/sessions.ts';
 import { boot, tmpHome, until, wf } from './helpers.ts';
 
 const YAML = wf(`actors:
@@ -185,4 +187,18 @@ test('sessions: output is captured and replayable', async () => {
   } finally {
     await b.close();
   }
+});
+
+test('sessions: a typed line gets its Enter as a separate keystroke', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tcb-type-'));
+  const s = new Sessions();
+  // a tiny terminal program that reports every chunk of input it reads, as hex
+  const live = s.spawn({ id: 't', argv: ['node', '-e', "process.stdin.setRawMode(true);process.stdin.on('data',d=>{console.log('<'+d.toString('hex')+'>');if(d.includes(13))process.exit(0)})"], cwd: dir, env: process.env as Record<string, string>, log: join(dir, 't.log') });
+  await until(() => live.pid > 0);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(s.type('t', 'hello'), true);
+  await live.exited;
+  const chunks = [...live.tail.matchAll(/<([0-9a-f]+)>/g)].map((m) => m[1]);
+  assert.deepEqual(chunks, ['68656c6c6f', '0d'], 'the text, then Enter on its own');
+  assert.equal(s.type('gone', 'x'), false);
 });
