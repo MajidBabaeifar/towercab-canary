@@ -431,6 +431,25 @@ test('engine: item keeps its pinned flow after reload', async () => {
   }
 });
 
+test('engine: an item pinned to a flow saved by an older tcb still opens', async () => {
+  const b = await boot(tmpHome(wf(`${ACTORS}  s: { run: "true" }\nstages:\n  - { id: a, gate: [{ approval: { id: G } }] }\n  - { id: b, steps: [{ id: x, actor: s }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'old flow' });
+    const d = await until(() => b.store.openDecisions(it.id).find((x) => x.kind === 'approval'));
+    const old = JSON.parse(b.store.version(it.version_id)!.json);
+    delete old.commands;
+    delete old.security.agent_allowed_commands;
+    b.store.patchItem(it.id, { version_id: b.store.addVersion('old', JSON.stringify(old), 0) }, 0);
+    const res = await fetch(`http://127.0.0.1:${b.srv.port}/api/items/${it.id}`, { headers: { authorization: `Bearer ${b.srv.token}` } });
+    assert.equal(res.status, 200, await res.text());
+    assert.equal(b.e.commandMode(b.e.mustItem(it.id)), null);
+    b.e.decide(d.id, 'approve');
+    await until(() => b.e.mustItem(it.id).status === 'done');
+  } finally {
+    await b.close();
+  }
+});
+
 test('engine: restart reruns idempotent scripts and blocks unsafe ones', async () => {
   const home = tmpHome(
     wf(

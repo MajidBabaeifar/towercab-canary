@@ -112,7 +112,10 @@ An item keeps the flow it started with; global settings follow the latest valid 
 
 - Global keys (sources, adapters, limits, coordinator, ...) come from the latest valid version.
   Changes take effect with `tcb reload`.
-- Verified by: `engine: item keeps its pinned flow after reload`
+- An item whose flow was saved by an older tcb still opens and runs: `commands` and
+  `security.agent_allowed_commands`, when missing from the saved flow, count as empty.
+- Verified by: `engine: item keeps its pinned flow after reload`,
+  `engine: an item pinned to a flow saved by an older tcb still opens`
 
 ### ENG-13 · State and restart
 
