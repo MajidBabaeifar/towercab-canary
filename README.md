@@ -1,3 +1,5 @@
+> **Towercab Canary has moved.** It was merged into [MajidBabaeifar/towercab](https://github.com/MajidBabaeifar/towercab) as Towercab 4 on 22 December 2026. Development continues there; this repository is kept for its history.
+
 <p align="center">
   <img src="ui/public/favicon.svg" width="96" height="96" alt="Towercab logo: a control tower under a beacon">
 </p>
