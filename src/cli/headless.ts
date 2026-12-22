@@ -138,7 +138,7 @@ the tcb home, and \`--json\` for machine-readable output.
 - \`tcb create --line "a2 KEY title"\` creates an item (level, optional key, title).
 - \`tcb approve WI-3\`, \`tcb reject WI-3 --comment "why"\`, \`tcb decide WI-3 <choice> [--comment c]\`,
   \`tcb done WI-3\` settle the item's open decision.
-- \`tcb send WI-3 "text"\` types a line into the coordinator (\`--child <step>\` for a step agent).
+- \`tcb answer WI-3 "text"\` answers the agent that asked (or tells the one working); \`tcb send WI-3 "text"\` types a line into the coordinator (\`--child <step>\` for a step agent).
 - \`tcb op WI-3 <action> [args] --reason r\`: resume, goto <stage>, rerun <step>, set_autonomy <level>,
   escalate, note, cancel, standing_order <stage> <choice> (add --for all to remember
   the answer for every item), command_mode <mode>, allow_command <prefix>, and more.

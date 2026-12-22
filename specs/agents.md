@@ -5,16 +5,15 @@ Prefix: AGT
 
 ## Purpose
 
-Agents and scripts run in terminal sessions a person can watch and type into. Each item has a
-coordinator. Agents change things only with the owner's word. Across items, a person (or any Claude
+Agents and scripts run in terminal sessions a person can watch and type into. An item can have a
+coordinator, started when the person wants one. Agents change things only with the owner's word. Across items, a person (or any Claude
 session they start) works through the CLI instead of a global agent (CLI-3).
 
 ## Requirements
 
 ### AGT-1 · Sessions in a terminal
 
-Every agent and script runs in its own terminal that a person can watch; on an item with a
-coordinator, the person types only into the coordinator's (UI-13).
+Every agent and script runs in its own terminal that a person can watch and type into (UI-17).
 
 - A PTY per session (`@homebridge/node-pty-prebuilt-multiarch`, so no compiler is needed); output
   is kept as a replay log under `run/sessions/<session>.log`.
@@ -43,7 +42,7 @@ An adapter says how an agent CLI is started.
 
 ### AGT-3 · Coordinator
 
-Each item has one long-lived coordinator session that hears about important events.
+An item's coordinator is one long-lived session that hears about important events once it runs (AGT-9).
 
 - Events in `inform` are written as plain sentences, one line per item (`[tcb] WI-2 order export as
   CSV: G1 spec approval is open and waits for the owner (approve | rework | owner) · review_spec gave
@@ -51,8 +50,8 @@ Each item has one long-lived coordinator session that hears about important even
   has been quiet for 1.5 s, nobody typed in `person_quiet`, and the person has no unsent line in
   that terminal. At most `max_live_coordinators` are live (the stalest unviewed one hibernates to
   make room); a crashed one restarts, at most 3 times in 10 minutes.
-- An active item that has no coordinator at all (creating it failed before the coordinator started)
-  gets one the next time the person acts on it (any `tcb op`, such as resume or rerun).
+- With `start: always`, an active item that has no coordinator at all (creating it failed before
+  the coordinator started) gets one the next time the person acts on it (any `tcb op`).
 - Verified by: `coordinator: informs are debounced and sent when idle`,
   `coordinator: an item without one gets it when the person acts`
 
@@ -71,11 +70,12 @@ Idle, unviewed agents go to sleep and wake when needed.
 
 ### AGT-5 · Child questions
 
-A step agent's question goes to the coordinator first, and to the person only if it can't answer.
+A step agent's question goes to the person, who answers it on its card (UI-16).
 
-- It reaches Your move if the coordinator is down or does not answer within `relay_timeout`. Even
-  then the person answers through the coordinator, which passes the answer on (UI-13).
-- A question closes when it is answered in the asking agent's terminal or by the coordinator, and also
+- With `coordinator.start: always` the coordinator hears it first and the question reaches Needs you
+  when the coordinator is down or does not answer within `relay_timeout`. Otherwise it is in Needs
+  you at once; a running coordinator hears about it too and may answer first.
+- A question closes when it is answered on its card, in the asking agent's terminal or by the coordinator, and also
   when the asking agent ends (its step finished, failed or was rerun), so an old question never stays
   in Your move. A restart of tcb does not close it: the agent resumes and still waits. Questions whose
   agent had already ended before tcb started are closed when it starts.
@@ -83,7 +83,8 @@ A step agent's question goes to the coordinator first, and to the person only if
   `child_prompt` event informed like a child question, with the last lines of its screen; the
   coordinator answers it with `tcb_message` and `keys: true`.
 - Verified by: `coordinator: child question relays to the person after timeout`,
-  `coordinator: a question closes when its agent ends`
+  `coordinator: a question closes when its agent ends`,
+  `coordinator: on demand, an item starts without one and its question reaches the person at once`
 
 ### AGT-6 · Helpers and the writer lock
 
@@ -119,7 +120,36 @@ Agents may only do harmless things on their own; anything else needs the owner's
   propose.
 - Verified by: `owner word: other actions need a quote or become a proposal`
 
+### AGT-9 · The coordinator is on call
+
+A coordinator starts when the person asks for one, not with every item.
+
+- `coordinator.start`: `on_demand` (default) or `always`. On demand, an item gets its coordinator
+  when the person starts it from the item's Agents view (`POST /api/items/<id>/coordinator`) or
+  when an interview needs one to ask the questions (ENG-16). Until then nothing is typed to it and
+  no session runs for it; once started it hears the item's events like any coordinator and sleeps
+  when idle (AGT-4), but an event never wakes it: you do.
+- `always` starts one with every item, as before, and events wake it.
+- Verified by: `coordinator: on demand, it starts when the person asks for it`,
+  `coordinator: on demand, an item starts without one and its question reaches the person at once`
+
+### AGT-10 · Dialogs that ask nothing about the work are closed
+
+A Claude Code dialog that is not about the work (a tip, a survey, an onboarding offer) is closed
+with Escape, so a message typed to the agent is never lost in it.
+
+- Built-in patterns for the `claude` adapter (`CLAUDE_NOISE_PATTERNS`), checked against what the
+  terminal shows; the item's history says which dialog was closed. Permission and trust prompts are
+  never closed or answered.
+- Verified by: `adapters: a Claude dialog that asks nothing about the work is recognised`
+
 ## Decisions
+
+- The coordinator is on call (2026-12-22). One coordinator per item, started with the item, meant
+  a running agent and its cost for every item, a hop that could reword or lose an answer, and a
+  terminal to read for each decision. One coordinator for everything would hold every item's
+  context at once and get worse as work piles up. So decisions and answers go directly (UI-16),
+  each item keeps its own coordinator with its own context, and it runs only when asked for.
 
 - `auto` means Claude's `auto` mode, not `bypassPermissions` (2026-12-17): builders need to run their
   own scripts and checks without a person approving each one, but nothing should get through unchecked.

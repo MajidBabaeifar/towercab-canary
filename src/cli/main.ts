@@ -164,8 +164,9 @@ async function resolveSession(home: string, target: string, child?: string): Pro
   if (!/^(WI-)?\d+$/i.test(target)) return target;
   const d = (await api(home, 'GET', `/api/items/${itemRef(target)}`)) as ItemDetail;
   if (!child) {
-    const c = d.sessions.find((s) => s.role === 'coordinator');
-    if (!c) throw new ServerError(`${d.id} has no coordinator session`);
+    // the coordinator when the item has one, else the agent working on it now, else its last agent
+    const c = d.sessions.find((s) => s.role === 'coordinator') ?? d.sessions.filter((s) => s.state === 'running').at(-1) ?? d.sessions.at(-1);
+    if (!c) throw new ServerError(`${d.id} has no agent session yet`);
     return c.id;
   }
   const s = d.sessions.filter((x) => x.name === child || x.name.startsWith(`${child}/`) || x.id === child).at(-1);
