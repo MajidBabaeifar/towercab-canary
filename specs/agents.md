@@ -125,8 +125,8 @@ Agents may only do harmless things on their own; anything else needs the owner's
 A coordinator starts when the person asks for one, not with every item.
 
 - `coordinator.start`: `on_demand` (default) or `always`. On demand, an item gets its coordinator
-  when the person starts it from the item's Agents view (`POST /api/items/<id>/coordinator`) or
-  when an interview needs one to ask the questions (ENG-16). Until then nothing is typed to it and
+  when the person starts it from the item's Agents view or its interview card (`POST
+  /api/items/<id>/coordinator`). Until then nothing is typed to it and
   no session runs for it; once started it hears the item's events like any coordinator and sleeps
   when idle (AGT-4), but an event never wakes it: you do.
 - `always` starts one with every item, as before, and events wake it.

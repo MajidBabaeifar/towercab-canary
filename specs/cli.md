@@ -25,6 +25,7 @@ The CLI covers serving, checking, listing, creating, attaching and deciding.
   `show <item>`, `create --title T [...]` / `create --line "a3 KEY title"`, `load <source> [--repo name]` (CLI-6),
   `attach <item|session> [--child step] [--ro]` (Ctrl-] detaches),
   `answer <item> "text" [--decision n]` (to the agent that asked, else the one working, UI-16),
+  `interview <item> field=value ...` (what an item needs before work starts, ENG-16),
   `send <target> "text" [--child step] [--no-submit]`, `approve`, `reject --comment`,
   `decide <choice>`, `done`, `op <item> <action> ... --reason r`, `op --all upgrade --reason r` (CLI-12), `log <item> [-f]`,
   `diff <item> [--attempt] [--stat]`, `purge <item> --yes`, `mcp` (stdio MCP server for agents).

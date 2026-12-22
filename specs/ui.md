@@ -147,7 +147,8 @@ When an item needs you, one card says what is asked, by whom and why, and takes 
   `reply` (a written answer is taken). The kinds, in this order: `blocked`; `prompt` (an agent
   stopped at a permission prompt in its terminal, UI-9); `approval`; `person` (where next);
   `proposal`; `held`; `question` (an agent asks); `ask` (the coordinator asks); `interview`;
-  `talk` (a step that must talk with you first); `idle` (an agent gone quiet); `other`.
+  (a form for what the flow needs before work starts, ENG-16); `talk` (a step that must talk with
+  you first); `idle` (an agent gone quiet); `other`.
 - The same card is shown on the home page and at the top of the item's Overview.
 - Verified by: `coordinator: a relayed answer closes the question, is recorded and clears the box`,
   `explain: an output says what it meant for the item`
@@ -192,6 +193,8 @@ Every decision and question can be answered on its card, without opening a termi
 - A question shows a reply field. When the question lists two to five options (`1. …`, `(a) …`),
   each is offered as a button that puts it into the reply. The reply goes to the agent that asked
   (`POST /api/items/<id>/answer`, also `tcb answer`), which closes the question.
+- An interview shows a form with one field per missing detail and Start the work; the coordinator
+  can ask instead.
 - An agent that has gone quiet offers `Tell it to carry on`; a blocked item offers `Try again`.
 - A permission prompt is never answered from the card: it links to the agent's terminal, where
   only the person answers it.

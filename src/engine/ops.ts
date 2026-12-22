@@ -2,7 +2,7 @@
 
 import { INTERVIEW_STAGE } from '../config/load.ts';
 import { FINAL, type Item } from '../store.ts';
-import type { Engine } from './engine.ts';
+import { coordinatorId, type Engine } from './engine.ts';
 import { entryContext } from './explain.ts';
 
 export const OP_ACTIONS = [
@@ -324,7 +324,8 @@ export function sectionOf(e: Engine, item: Item, coordinatorDown = false): { sec
     const live = r.session_id ? e.sessions.get(r.session_id) : undefined;
     const step = wf.stages[r.stage]?.steps.find((x) => x.id === r.step);
     // ENG-18: the coordinator leads the interview in its own terminal
-    if (r.stage === INTERVIEW_STAGE && s?.role === 'coordinator') return { section: 'your_move', reason: 'the coordinator interviews you before work starts' };
+    if (r.stage === INTERVIEW_STAGE && (s?.role === 'coordinator' || r.session_id === coordinatorId(item.id)))
+      return { section: 'your_move', reason: s && e.sessions.get(s.id) ? 'the coordinator interviews you before work starts' : 'a few details are needed before work starts' };
     if (step?.session?.talk === 'required' && !s?.last_input_at && r.status === 'running') return { section: 'your_move', reason: `talk to ${r.step}: it wants to go through this with you` };
     const patterns = (s?.flags.prompt_patterns as string[] | undefined) ?? [];
     if (live && waitsForPerson(live.tail, patterns)) return { section: 'your_move', reason: withAsk(`${r.step} waits for a permission`, live.screen()) };

@@ -283,10 +283,10 @@ export class Hub {
     const text = informText(this.e, item, ev.type, ev.data);
     const informAs = ev.type === 'child_prompt' ? 'child_question' : ev.type;
     if (ev.type === 'interview_waiting' && host) {
-      // AGT-9: the interview is a conversation, so it brings the coordinator in whatever `start` says
+      // ENG-16: the person fills in a form; a coordinator that runs anyway (or always) asks as well
       const queue = () => this.queue(sid, text, true, item.id);
       if (this.e.sessions.get(sid)) queue();
-      else void this.startCoordinator(item.id, !!this.e.store.session(sid)).then(queue, fail);
+      else if (always) void this.startCoordinator(item.id, !!this.e.store.session(sid)).then(queue, fail);
     } else if (host?.inform.includes(informAs) && (always || this.e.store.session(sid))) this.queue(sid, text, always && IMPORTANT.includes(informAs), item.id);
     if (ev.type === 'done' || ev.type === 'dropped' || ev.type === 'cancelled') {
       const grace = host ? this.e.clock.ms(host.final_grace) : 0;
@@ -511,6 +511,7 @@ export class Hub {
         context: ctx,
         open,
         sessions,
+        interview: item.stage === INTERVIEW_STAGE && item.status === 'active' ? this.interviewFields(item) : [],
         running: runs
           .filter((r) => r.status === 'running' && r.entry === item.entry)
           .map((r) => ({ step: r.step, session: r.session_id, talk: wf.stages[r.stage]?.steps.find((x) => x.id === r.step)?.session?.talk === 'required' })),
@@ -582,6 +583,16 @@ export class Hub {
       fields: item.fields,
       labels: item.labels,
     };
+  }
+
+  /** ENG-16: the interview's form: what is missing, and the choices where there are only so many. */
+  interviewFields(item: Item) {
+    const wf = this.e.flow(item.version_id);
+    return Object.entries(this.e.interviewMissing(item)).map(([id, what]) => {
+      if (id === 'commands') return { id, what: 'How freely may agents run commands on this item?', options: Object.entries(wf.commands.modes).map(([k, m]) => ({ id: k, label: m.description })), free: false };
+      if (id === 'repo') return { id, what, options: Object.keys(wf.repos).map((k) => ({ id: k, label: k })), free: true };
+      return { id, what, options: [], free: true };
+    });
   }
 
   /** UI-13, UI-14: the item's conversation: agents' questions and what was passed on to them. */

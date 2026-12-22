@@ -72,6 +72,7 @@ const HELP = `tcb [--home dir] [--json] <command>
   load <source> [--repo p]
   attach <item|session> [--child step] [--ro]             (Ctrl-] detaches)
   answer <item> "text" [--decision n]                     (to the agent that asked, or the one working)
+  interview <item> field=value [field=value ...]          (what an item needs before work starts)
   send <target> "text" [--child step] [--no-submit]
   approve <item> [--comment c] | reject <item> --comment c | decide <item> <choice> [--comment c] | done <item>
   op <item> <action> [args...] --reason r [--carry n=ref] [--to stage] [--if verdict_pass|always] [--rev n]
@@ -469,6 +470,14 @@ export async function main(argv: string[]): Promise<number> {
       if (rest.length < 2) throw new Usage('answer <item> "text" [--decision n]');
       const r = (await api(home, 'POST', `/api/items/${itemRef(rest[0])}/answer`, { text: rest.slice(1).join(' '), decision: a.flags.decision === undefined ? undefined : Number(a.flags.decision) })) as { to: string };
       print(a, r, () => `sent to ${r.to}`);
+      return 0;
+    }
+    case 'interview': {
+      // tcb interview WI-3 repo=shop acceptance="orders export as CSV"
+      if (rest.length < 2 || rest.slice(1).some((x) => !x.includes('='))) throw new Usage('interview <item> field=value [field=value ...]');
+      const fields = Object.fromEntries(rest.slice(1).map((x) => [x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)]));
+      const r = (await api(home, 'POST', `/api/items/${itemRef(rest[0])}/interview`, { fields })) as { message: string };
+      print(a, r, () => r.message);
       return 0;
     }
     case 'send': {
