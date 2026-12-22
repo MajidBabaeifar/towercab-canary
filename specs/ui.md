@@ -292,6 +292,14 @@ The page stays usable in a narrow window, such as half a screen.
   how many items need you; choosing an item closes it. Cards and tables stack in one column.
 - Verified by: `manual: narrow the window to half the screen`
 
+### UI-26 · The next thing that needs you
+
+When the item you are on needs nothing from you and others do, a bar on top names the next one.
+
+- It shows how many other items need you and the title of the oldest; clicking it, or
+  Ctrl+Shift+Y, opens that item. It is not shown while the open item still needs you.
+- Verified by: `manual: answer an item while another waits`
+
 ## Out of scope
 
 - Several people on one tcb, sign-in, roles: one person runs it on their own machine (SAF-1).

@@ -382,10 +382,11 @@ function App() {
       </button>
       <aside class={`rail ${railOpen ? 'open' : ''}`} style={{ width: `${width}px` }} onClick={(e) => (e.target as HTMLElement).closest('a') && setRailOpen(false)}>
         <div class="brand">
-          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-            <path d="M8 3h8l2 6H6l2-6Z" fill="currentColor" opacity=".9" />
-            <rect x="10" y="9" width="4" height="12" rx="1" fill="currentColor" opacity=".55" />
-            <rect x="6" y="20" width="12" height="2" rx="1" fill="currentColor" opacity=".55" />
+          <svg viewBox="0 0 32 32" width="24" height="24" aria-hidden="true">
+            <rect width="32" height="32" rx="9" fill="#4338ca" />
+            <path d="M11 25h10M13.5 25l1-9h3l1 9" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+            <rect x="11.5" y="11" width="9" height="5" rx="1.5" fill="#fff" />
+            <path d="M9 8.5a9 9 0 0 1 14 0" stroke="#fff" stroke-width="2" fill="none" stroke-linecap="round" opacity=".7" />
           </svg>
           <span class="brand-n">Towercab</span>
           <span class="spacer" />
@@ -454,7 +455,24 @@ function App() {
       <main>
         {route.item ? (
           detail ? (
-            <ItemView d={detail} state={state} tab={route.tab ?? 'overview'} session={route.session} now={now} since={since.current.ts} reload={() => void load()} />
+            <>
+              {(() => {
+                // UI-26: after you have dealt with this one, the next thing that needs you is one step away
+                const others = yourMove.filter((r) => r.key !== route.item);
+                if (!others.length || detail.attention) return null;
+                return (
+                  <a class="next-up" href={`#/${others[0].key}`}>
+                    <span class="count you">{others.length}</span>
+                    <span>
+                      {others.length === 1 ? 'One other item needs you' : `${others.length} other items need you`}. Next: <b>{others[0].title}</b>
+                    </span>
+                    <span class="spacer" />
+                    <Kbd k="Ctrl Shift Y" />
+                  </a>
+                );
+              })()}
+              <ItemView d={detail} state={state} tab={route.tab ?? 'overview'} session={route.session} now={now} since={since.current.ts} reload={() => void load()} />
+            </>
           ) : (
             <div class="page">{missing ? <div class="empty"><div class="empty-t">Can't open {route.item}</div><div class="empty-s">{missing}</div><a class="btn" href="#/">Back to Today</a></div> : <div class="muted">Loading…</div>}</div>
           )
