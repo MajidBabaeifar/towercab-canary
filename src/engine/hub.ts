@@ -591,6 +591,12 @@ export class Hub {
         if (data.keys) continue;
         out.push({ ts: ev.ts, kind: 'relayed', from: String(data.from), to: String(data.to), text: String(data.text), session: (data.session as string | undefined) ?? null, open: false, answer: null });
       }
+      // what the person wrote with a decision (a rework note) belongs to the conversation too
+      else if (ev.type === 'decided') {
+        const data = ev.data as Record<string, unknown>;
+        if (data.kind !== 'question' && typeof data.comment === 'string' && data.comment && data.choice !== 'superseded')
+          out.push({ ts: ev.ts, kind: 'relayed', from: 'you', to: `${String(data.choice)} on ${String(data.ref)}`, text: data.comment, session: null, open: false, answer: null });
+      }
     return out.sort((a, b) => a.ts - b.ts).slice(-80);
   }
 

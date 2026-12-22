@@ -145,13 +145,13 @@ test('coordinator: a relayed answer closes the question, is recorded and clears 
     const coord = b.hub.coordId(it.id);
     await until(() => b.store.openDecisions(it.id).find((d) => d.kind === 'question' && d.data.relayed), 10_000, 'a relayed question');
     const before = b.hub.describe(b.e.mustItem(it.id));
-    assert.equal(before.attention?.what, 'x has a question');
+    assert.equal(before.attention?.what, 'A question from x');
     assert.equal(before.attention?.reply, true);
     assert.equal(before.attention?.who, 'x');
     await b.hub.tool(coord, 'tcb_message', { to: 'x', text: 'use the 2024 table' });
     const after = b.hub.describe(b.e.mustItem(it.id));
     assert.equal(after.open.some((d) => d.kind === 'question'), false);
-    assert.notEqual(after.attention?.what, 'x has a question');
+    assert.notEqual(after.attention?.what, 'A question from x');
     const relayed = after.messages.find((m) => m.kind === 'relayed');
     assert.equal(relayed?.text, 'use the 2024 table');
     assert.equal(after.messages.find((m) => m.kind === 'question')?.answer, 'use the 2024 table');

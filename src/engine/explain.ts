@@ -136,7 +136,7 @@ export function attentionOf(a: AttentionInput): Attention | null {
   }
   const pick = (k: string) => a.open.find((o) => o.kind === k);
   const approval = pick('approval');
-  if (approval) return { ...base, ...buttons(approval), kind: 'approval', what: `${a.stage_title}?`, who: about, why: approval.prompt ?? cameFrom };
+  if (approval) return { ...base, ...buttons(approval), kind: 'approval', what: `${a.stage_title}?`, who: about, why: approval.prompt && !/: approve\?$/.test(approval.prompt) ? approval.prompt : null };
   const person = pick('person');
   if (person) return { ...base, ...buttons(person), kind: 'person', what: 'Where should this go next?', who: about, why: cameFrom ?? person.prompt };
   const proposal = pick('proposal');
@@ -144,7 +144,7 @@ export function attentionOf(a: AttentionInput): Attention | null {
   const held = pick('held') ?? pick('complete');
   if (held) return { ...base, ...buttons(held), kind: 'held', what: held.kind === 'held' ? `${held.ref} finished while you were typing` : `Is ${held.ref} finished?`, who: held.ref, why: held.prompt };
   const question = a.open.find((o) => o.kind === 'question' && o.relayed);
-  if (question) return { ...base, kind: 'question', what: `${question.ref} has a question`, who: question.ref, why: question.prompt, session: question.from_session ?? null, decision: question.id, reply: true };
+  if (question) return { ...base, kind: 'question', what: `A question from ${question.ref}`, who: question.ref, why: question.prompt, session: question.from_session ?? null, decision: question.id, reply: true };
   if (a.ask) return { ...base, kind: 'ask', what: 'The coordinator has a question', who: 'the coordinator', why: a.ask, session: a.sessions.find((s) => s.role === 'coordinator')?.id ?? null, reply: true };
   const coord = a.sessions.find((s) => s.role === 'coordinator');
   if (a.reason.includes('interviews you')) return { ...base, kind: 'interview', what: 'A few questions before work starts', who: 'the coordinator', why: 'The coordinator asks what is still missing, one question at a time. Answer in its terminal.', session: coord?.id ?? null };
