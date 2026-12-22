@@ -16,6 +16,8 @@ import { baseRef, isCached, resolveRepo, syncRepo } from '../repos.ts';
 import { branchName, createWorkspace, diff, git, headCommit, isGitRepo, mergeBase, noPushEnv, removeWorkspace } from '../workspace.ts';
 import { computeName, exprEnv, fillReason, itemView, renderTemplate, resolveRef } from './context.ts';
 import { Poller } from './poller.ts';
+import { claudeAllowRules, HARMLESS, type CommandPolicy } from '../commands.ts';
+import { waitsForPerson } from './ops.ts';
 
 const Ajv = ((AjvMod as unknown as { default?: unknown }).default ?? AjvMod) as new (o: object) => {
   compile(s: object): ((d: unknown) => boolean) & { errors?: { instancePath: string; message?: string }[] | null };
@@ -316,6 +318,7 @@ export class Engine extends EventEmitter {
       carried: {},
       blocked_reason: null,
       standing_orders: {},
+      commands: {},
       ask: null,
       escalate: 0,
       held: null,
@@ -329,11 +332,12 @@ export class Engine extends EventEmitter {
     const first = wf.workflows.find((w) => w.id === route)?.stages[0] as string;
     const { id: _drop, rev: _rev, ...row } = { ...draft, route, stage: first, name: computeName(wf, draft) };
     const item = this.store.insertItem(row);
-    // ENG-16: a ticket missing what its route needs is interviewed first
-    const missing = wf.interview ? Object.keys(this.missingNeeds(item)) : [];
+    // ENG-16: a ticket missing what its route needs is interviewed first; ENG-18: so is one whose
+    // command mode the person picks
+    const missing = wf.interview ? Object.keys(this.interviewMissing(item)) : [];
     // workspace: at once for a local folder; before the first stage for a remote repository (REPO-3).
     // A folder that isn't a repository is left to the driver, which blocks the item with the reason (REPO-1).
-    if (!missing.length) {
+    if (!wf.interview || !Object.keys(this.missingNeeds(item)).length) {
       const r = item.repo && wf.defaults.workspace === 'worktree' ? resolveRepo(item.repo, wf, this.home, this.runDir) : null;
       if (r?.kind === 'local' && isGitRepo(r.path) && !wf.repos[item.repo as string]?.setup) {
         const ws = createWorkspace({
@@ -370,6 +374,52 @@ export class Engine extends EventEmitter {
     return out;
   }
 
+  /** ENG-16, ENG-18: what the interview still has to fill, field → what it is. */
+  interviewMissing(item: Item): Record<string, string> {
+    const out = this.missingNeeds(item);
+    if (this.asksCommands(item)) {
+      const modes = this.flow(item.version_id).commands.modes;
+      out.commands = `how freely agents may run commands on this item, one of: ${Object.entries(modes)
+        .map(([id, m]) => `${id} (${m.description})`)
+        .join('; ')}`;
+    }
+    return out;
+  }
+
+  /** ENG-18: the interview asks for the command mode until the item has one. */
+  asksCommands(item: Item): boolean {
+    const c = this.flow(item.version_id).commands;
+    return c.ask && !(item.commands.mode && c.modes[item.commands.mode]);
+  }
+
+  /** ENG-18: the item's command mode: the one picked in the interview, else the flow's default. */
+  commandMode(item: Item): string | null {
+    const c = this.flow(item.version_id).commands;
+    const m = item.commands.mode;
+    return m && c.modes[m] ? m : (c.default ?? null);
+  }
+
+  /** ENG-18: false when the flow lists no command modes; then Claude Code's own prompts stay for
+   * every command that is not harmless. */
+  hasCommandModes(item: Item): boolean {
+    return Object.keys(this.flow(item.version_id).commands.modes).length > 0;
+  }
+
+  /** ENG-18: Claude Code allow rules for a session of this item, from its command policy. */
+  allowRules(item: Item | null, readOnly: boolean): string[] {
+    return item ? claudeAllowRules(this.commandPolicy(item, readOnly)) : [];
+  }
+
+  /** ENG-18, ENG-20: which commands a session of this item may run without the person. A read-only
+   * session never gets a mode's '*': it keeps the harmless commands and what the person allowed. */
+  commandPolicy(item: Item, readOnly: boolean): CommandPolicy {
+    const c = this.flow(item.version_id).commands;
+    const mode = this.commandMode(item);
+    const allow = mode ? c.modes[mode].allow : [];
+    const extra = this.flow(item.version_id).security.agent_allowed_commands;
+    return { allow: readOnly && allow === '*' ? [] : allow, harmless: [...HARMLESS, ...extra], granted: item.commands.allowed ?? [] };
+  }
+
   /** ENG-16: every need on the item's route, field → what it is, with the stages that need it. */
   routeNeeds(item: Item): { stage: string; title: string; needs: Record<string, string> }[] {
     const wf = this.flow(item.version_id);
@@ -391,8 +441,14 @@ export class Engine extends EventEmitter {
     }
     const repoDef = patch.repo ? this.flow(item.version_id).repos[patch.repo] : undefined;
     if (repoDef?.base_branch && !('base_branch' in answers)) patch.base_branch = repoDef.base_branch;
+    // ENG-18: the command mode the person picked
+    const mode = typeof answers.commands === 'string' ? answers.commands.trim() : '';
+    if (this.asksCommands(item) && this.flow(item.version_id).commands.modes[mode]) {
+      patch.commands = { ...item.commands, mode };
+      wanted.add('commands');
+    }
     this.store.patchItem(item.id, { ...patch, fields }, this.now());
-    this.event(item.id, 'interviewed', { fields: Object.keys(answers).filter((k) => wanted.has(k)) });
+    this.event(item.id, 'interviewed', { fields: Object.keys(answers).filter((k) => wanted.has(k)), ...(patch.commands ? { commands: mode } : {}) });
     return this.mustItem(item.id);
   }
 
@@ -523,7 +579,7 @@ export class Engine extends EventEmitter {
   transition(item: Item, outcome: string): 'entered' | 'final' | 'blocked' {
     if (item.stage === INTERVIEW_STAGE && outcome === 'pass') {
       const it = this.applyInterview(item);
-      const missing = Object.keys(this.missingNeeds(it));
+      const missing = Object.keys(this.interviewMissing(it));
       const first = this.line(it)[0];
       if (!missing.length) return this.enterStage(it, first, 'interview: done');
       const cap = this.flow(it.version_id).interview?.max_visits ?? 3;
@@ -758,6 +814,8 @@ export class Engine extends EventEmitter {
       case 'script':
         return this.runScript(item, step, run, wf.actors[step.actor as string] as ScriptActor, signal);
       case 'agent':
+        // ENG-18: with a coordinator, the coordinator leads the interview in its own terminal
+        if (stage.id === INTERVIEW_STAGE && this.global().coordinator) return this.runCoordinatorInterview(item, step, run, signal);
         return this.runAgent(item, stage, step, run, step.actor as string, signal, resuming);
       case 'human':
         return this.runHuman(item, stage, step, run, signal);
@@ -955,10 +1013,13 @@ export class Engine extends EventEmitter {
   /** A step output's schema; the interview's is made from the item's missing needs (ENG-16). */
   outputSchema(path: string, item: Item): Record<string, unknown> {
     if (path !== INTERVIEW_STAGE) return this.schema(path);
-    const missing = this.missingNeeds(item);
+    const missing = this.interviewMissing(item);
+    const modes = Object.keys(this.flow(item.version_id).commands.modes);
     return {
       type: 'object',
-      properties: Object.fromEntries(Object.entries(missing).map(([k, what]) => [k, { type: 'string', minLength: 1, description: what }])),
+      properties: Object.fromEntries(
+        Object.entries(missing).map(([k, what]) => [k, k === 'commands' && this.asksCommands(item) ? { enum: modes, description: what } : { type: 'string', minLength: 1, description: what }]),
+      ),
       required: Object.keys(missing),
     };
   }
@@ -979,8 +1040,11 @@ export class Engine extends EventEmitter {
       if (path === INTERVIEW_STAGE && item) {
         const got = outputs[name];
         const obj = got && typeof got === 'object' && !Array.isArray(got) ? (got as Record<string, unknown>) : {};
-        const still = Object.keys(this.missingNeeds(item)).filter((k) => typeof obj[k] !== 'string' || !(obj[k] as string).trim());
+        const still = Object.keys(this.interviewMissing(item)).filter((k) => typeof obj[k] !== 'string' || !(obj[k] as string).trim());
         if (still.length) errs.push(`${name}: still missing ${still.join(', ')}; ask the person for them`);
+        const modes = this.flow(item.version_id).commands.modes;
+        if (this.asksCommands(item) && typeof obj.commands === 'string' && obj.commands.trim() && !modes[obj.commands.trim()])
+          errs.push(`${name}.commands: '${obj.commands}' is not one of ${Object.keys(modes).join(', ')}`);
         continue;
       }
       try {
@@ -1005,7 +1069,7 @@ export class Engine extends EventEmitter {
   /** ENG-16: what the interview agent is told. */
   interviewPrompt(item: Item): string {
     const wf = this.flow(item.version_id);
-    const missing = this.missingNeeds(item);
+    const missing = this.interviewMissing(item);
     const own = wf.interview?.prompt ? renderTemplate(readFileSync(resolve(this.home, wf.interview.prompt), 'utf8'), exprEnv(this.store, wf, item, this.mode)) : '';
     const stages = this.routeNeeds(item).map((s) => `- ${s.title}${Object.keys(s.needs).length ? `: needs ${Object.entries(s.needs).map(([k, w]) => `${k} (${w})`).join(', ')}` : ''}`);
     const repos = Object.keys(wf.repos);
@@ -1021,6 +1085,10 @@ export class Engine extends EventEmitter {
       ...Object.entries(missing).map(([k, w]) => `- ${k}: ${w}`),
       ...(missing.repo !== undefined
         ? ['', `For repo, give a repository name from the flow${repos.length ? ` (${repos.join(', ')})` : ''}, a remote like github:owner/name, or a local folder.`]
+        : []),
+      '',
+      ...(missing.commands !== undefined
+        ? ['', 'For commands, explain the choices in a sentence each and ask which one fits this item; agents will not stop to ask about anything it allows.']
         : []),
       '',
       'Ask the person in this terminal for each missing value, one short question at a time, and suggest an answer when the ticket hints at one.',
@@ -1043,7 +1111,73 @@ export class Engine extends EventEmitter {
         (outs.length ? ` with outputs ${outs.join(', ')}` : '') +
         (step.outcomes ? ` and an outcome (${step.outcomes.join(' | ')})` : '') +
         `. ${reachNote(step.actor ? wf.actors[step.actor] : undefined)}`,
+      ...(this.global().coordinator && stage.id !== INTERVIEW_STAGE
+        ? [
+            'The owner reads only the coordinator, not this terminal. If you need the owner (a decision, or a command tcb refuses), ask once with tcb_ask, then keep working on whatever does not depend on the answer; the answer is typed in here.',
+          ]
+        : []),
     ].join('\n');
+  }
+
+  /** ENG-16, ENG-18: the coordinator asks the person in its own terminal and submits the answers
+   * with tcb_submit. It waits on the person, so it has no time limit (ENG-19). */
+  private async runCoordinatorInterview(item: Item, step: StepDef, run: StepRun, signal: AbortSignal): Promise<StepResult> {
+    const sid = coordinatorId(item.id);
+    this.store.patchStepRun(run.id, { status: 'running', session_id: sid });
+    let finish!: (r: StepResult) => void;
+    const done = new Promise<StepResult>((r) => {
+      finish = r;
+    });
+    const handler: SubmitHandler = (payload) => {
+      const outputs = payload.outputs ?? {};
+      const errs = this.validateOutputs(step, outputs, this.mustItem(item.id));
+      if (errs.length) return { ok: false, message: `not yet: ${errs.join('; ')}` };
+      this.store.patchStepRun(run.id, { outputs });
+      finish({ ok: true });
+      return { ok: true, message: 'accepted; tcb fills in the item and starts the work' };
+    };
+    this.submitters.set(sid, handler);
+    this.event(item.id, 'interview_waiting', { missing: Object.keys(this.interviewMissing(item)) });
+    const onAbort = () => finish({ ok: false, error: 'cancelled' });
+    signal.addEventListener('abort', onAbort, { once: true });
+    const res = await done;
+    signal.removeEventListener('abort', onAbort);
+    if (this.submitters.get(sid) === handler) this.submitters.delete(sid);
+    if (signal.aborted) throw new Aborted();
+    return res;
+  }
+
+  /** ENG-19: a step's time limit counts only the time its agent is not waiting on the person. */
+  private stepTimer(itemId: number, sid: string, limitMs: number, finished: () => boolean, onTimeout: () => void): () => void {
+    let used = 0;
+    let last = this.now();
+    const t = setInterval(
+      () => {
+        const now = this.now();
+        const dt = now - last;
+        last = now;
+        if (finished() || this.waitsOnPerson(itemId, sid)) return;
+        used += dt;
+        if (used >= limitMs) {
+          clearInterval(t);
+          onTimeout();
+        }
+      },
+      Math.max(10, Math.min(1000, Math.floor(limitMs / 20))),
+    );
+    t.unref();
+    return () => clearInterval(t);
+  }
+
+  /** ENG-19: a session waits on the person while it has an open question, its item has an open
+   * decision for the person or a question from the coordinator, or its terminal shows a prompt. */
+  waitsOnPerson(itemId: number, sid: string): boolean {
+    const item = this.store.item(itemId);
+    if (item?.ask) return true;
+    const open = this.store.openDecisions(itemId);
+    if (open.some((d) => (d.kind === 'question' && d.data.from === sid) || ['approval', 'person', 'proposal', 'held', 'complete', 'talk'].includes(d.kind))) return true;
+    const live = this.sessions.get(sid);
+    return !!live && waitsForPerson(live.tail, (this.store.session(sid)?.flags.prompt_patterns as string[] | undefined) ?? []);
   }
 
   private async runAgent(item: Item, stage: StageDef, step: StepDef, run: StepRun, actorId: string, signal: AbortSignal, resuming: boolean, sub?: string): Promise<StepResult> {
@@ -1093,6 +1227,7 @@ export class Engine extends EventEmitter {
         role: 'step',
         push: actor.push,
         network: actor.network,
+        allowRules: this.allowRules(item, actor.permissions === 'read_only' || actor.permissions === 'review'),
       });
       this.store.patchStepRun(run.id, { session_id: sid, agent_session: launch.agentSession });
       let finish!: (r: StepResult) => void;
@@ -1160,14 +1295,14 @@ export class Engine extends EventEmitter {
       );
       if (step.session?.talk === 'required') this.event(item.id, 'talk_required', { step: step.id });
       const timeoutMs = this.clock.ms(step.timeout ?? g.defaults.timeout);
-      const timer = setTimeout(() => finish({ ok: false, error: `timed out after ${step.timeout ?? g.defaults.timeout}` }), timeoutMs);
+      const stopTimer = this.stepTimer(item.id, sid, timeoutMs, () => submitted, () => finish({ ok: false, error: `timed out after ${step.timeout ?? g.defaults.timeout}` }));
       live.exited.then((code) => {
         if (!submitted) finish({ ok: false, error: `agent exited (code ${code}) without submitting` });
       });
       const onAbort = () => finish({ ok: false, error: 'cancelled' });
       signal.addEventListener('abort', onAbort, { once: true });
       const res = await done;
-      clearTimeout(timer);
+      stopTimer();
       signal.removeEventListener('abort', onAbort);
       this.submitters.delete(sid);
       // stay open to talk to for available.until, then stop
@@ -1455,6 +1590,11 @@ export class Engine extends EventEmitter {
   }
 
   itemView = itemView;
+}
+
+/** The coordinator's session id for an item (AGT-3). */
+export function coordinatorId(item: number): string {
+  return `wi${item}-coordinator`;
 }
 
 /** One line telling an agent what it may reach (SAF-5, SAF-6). */

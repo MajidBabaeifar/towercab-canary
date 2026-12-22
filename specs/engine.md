@@ -133,7 +133,8 @@ Every item sits in exactly one section that says who has to act.
   💤 Waiting: a person-side poll, or queued. ✅ Done: done, dropped or cancelled.
   Each row has a short reason that does not repeat the stage: `waits for your approval (G1)`,
   `Build asks: which VAT table?`, `verify hit its visit cap`, `make running`, `coordinator waits for
-  a permission: run git status --short | head; ls… (shell operators)` (ENG-22).
+  a permission: run git status --short | head; ls… (shell operators)` (ENG-22),
+  `the coordinator interviews you before work starts`.
 - Verified by: `sections: one section per item with a reason`
 
 ### ENG-15 · Operator actions
@@ -143,7 +144,8 @@ A person or agent can steer an item with a small set of actions, each with a rea
 - `resume`, `goto <stage> [--carry n=ref]`, `rerun <step>`, `start <step>`, `force <outcome>`,
   `set_autonomy <level>`, `reroute <workflow> [--to stage]`, `cancel`, `stop <session>`, `note`,
   `ask`, `ask_clear`, `name`, `escalate`, `standing_order <stage> <choice> [--if
-  verdict_pass|always] [--for all]`, `standing_order_clear [<stage>] [--for all]`, `upgrade`, `reopen [<stage>]`.
+  verdict_pass|always] [--for all]`, `standing_order_clear [<stage>] [--for all]`, `upgrade`, `reopen [<stage>]`,
+  `command_mode <mode>`, `allow_command <prefix>` (ENG-18).
 - `reopen [<stage>]` puts a finished item back to work at that stage (default: the stage it
   finished in), for example one closed as done by mistake. Its workspace is made again from its
   branch, which tcb keeps.
@@ -164,11 +166,13 @@ gaps by answering questions instead of editing the ticket.
 - A stage lists what it needs from an item: `needs: {<field>: <what it is>}`. `repo` and
   `base_branch` fill the item's own repository and base branch; any other name fills
   `item.fields`. A need is missing when the item has no value or an empty one.
-- When a new item's route has a stage needing a missing field, the item enters the stage
-  `@interview` (shown as Interview) before the first stage. Its one agent step runs the interview
-  actor (WF-17), always read-only, in the tcb home. It gets the ticket, every stage on the route
-  with what it needs, and the missing fields; it asks the person in its terminal and submits the
-  output `fields`, one value per missing need.
+- When a new item's route has a stage needing a missing field, or the person picks the command
+  mode (ENG-18), the item enters the stage `@interview` (shown as Interview) before the first
+  stage. With a coordinator, the coordinator leads it in its own terminal: tcb tells it what is
+  missing, `tcb_context` gives it the brief (the ticket, every stage on the route with what it
+  needs, the missing fields), and it asks the person and submits the output `fields` with
+  `tcb_submit`. Without a coordinator, its one agent step runs the interview actor (WF-17), always
+  read-only, in the tcb home, and asks in its own terminal.
 - tcb sets the values on the item, makes its workspace and enters the route's first stage. A field
   still missing runs the interview again; at `interview.max_visits` the item is blocked naming the
   missing fields. An item missing nothing skips the interview.
@@ -187,20 +191,83 @@ later items instead of asking again.
   this when the person says to remember an answer.
 - Verified by: `ops: a remembered answer decides later items`
 
-### ENG-20 · Harmless commands need no OK
+### ENG-18 · Permissions decided once, up front
 
-An agent never stops to ask before a command that only reads, and the flow can add the commands its
-agents run all the time, such as the tests.
+Before work starts, the coordinator's interview asks the person how freely agents may run commands
+on this item, and from then on agents run what that allows without stopping to ask.
+
+- The flow file lists the choices and the default (WF-1): `commands: {modes: {<id>: {description,
+  allow}}, default, ask}`. `allow` is a list of command prefixes or `'*'` for any command
+  in the workspace. `ask` (default true when there are two or more modes) makes the interview ask
+  for the mode; without it every item uses `default`. Errors: an unknown `default` (E104), modes
+  without a `default` (E102), `ask` with fewer than two modes (E103).
+- The interview's output gets a `commands` field (one of the mode ids); tcb stores it on the item
+  (`items.commands.mode`). The mode in force is the item's, else the flow's `default`. A flow
+  without `commands` (no modes) keeps Claude Code's own behaviour: harmless commands run freely
+  and the hook answers `permissionDecision: ask` for anything else, so Claude Code prompts as it
+  did before. `command_mode <mode>` changes it later and
+  `allow_command <prefix>` allows one more command for the item (ENG-15); the coordinator runs both
+  only with the owner's words (AGT-8).
+- tcb's PreToolUse hook asks the server about every Bash command. A command whose every part
+  (split at `&&`, `||`, `;`, `|`, `&` and newlines outside quotes) is harmless (ENG-20), allowed by
+  the mode, or allowed for the item runs at once: the hook answers Claude Code with
+  `permissionDecision: allow`, so Claude Code shows no prompt of its own and never offers another
+  permission mode. Any other command is refused with a message saying how to ask (ENG-20). A session
+  in Claude's auto mode (`permissions: auto` or `review`, AGT-2) gets `allow` for what the mode
+  allows and leaves everything else to auto mode's own check. A read-only session (helpers,
+  `read_only` or `review` actors, an `edits: never` coordinator) never gets a mode's `'*'`.
+- The same policy goes into the Claude Code settings tcb launches each session with (AGT-2):
+  `permissions.allow` gets `Bash` for `'*'`, else `Bash(<prefix>:*)` for every harmless, mode and
+  allowed prefix, and a session not in Claude's auto mode gets `permissions.disableAutoMode:
+  "disable"`, so Claude Code never offers to switch to auto mode. Edits keep following the actor's `permissions` (`edit` → `acceptEdits`).
+- Pushing, network and secrets (SAF-2, SAF-3, SAF-5, SAF-6) are checked first and are unchanged.
+- Verified by: `workflow: command modes are read`, `engine: the interview asks for the command mode`,
+  `security: the command mode decides which commands run`,
+  `security: a flow without command modes keeps Claude Code own prompts`,
+  `security: push and fetch stay denied whatever the command mode`,
+  `adapters: claude settings carry the command mode and turn auto mode off`
+
+### ENG-19 · Waiting for the person does not use up a step's time
+
+The time an agent spends waiting on the person does not count against its step's time limit, so a
+step is never stopped because the person was slow.
+
+- An agent step's `timeout` counts only the time the agent is not waiting on the person. It waits
+  while it has an open question (`tcb_ask`), its item has an open approval, person step, proposal,
+  held or talk decision or a question from the coordinator, or its terminal shows a prompt (UI-9).
+  The clock stops once the agent has submitted. The coordinator's interview has no time limit.
+- Verified by: `engine: time waiting on the person does not count against the step timeout`
+
+### ENG-20 · Harmless commands need no OK, and agents ask once
+
+An agent never stops to ask before a command that only reads, records its work or runs the
+project's checks, and the flow can add the commands its agents run all the time. When an agent does
+need the person, it says so once, through the coordinator, and keeps working on whatever does not
+depend on the answer.
 
 - Claude actors get `SAFE_COMMANDS` (`src/adapters.ts`) in their allow list: read-only git (`status`,
   `log`, `diff`, `show`, `branch`, `rev-parse`, `ls-files`, `blame`, `grep`, …), file reading (`ls`,
   `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `sed -n`, …) and read-only `gh` (`pr view`, `pr diff`,
   `pr checks`, `run view`, …).
+- tcb's PreToolUse hook counts more as harmless in every command mode (`HARMLESS` in
+  `src/commands.ts`): `SAFE_COMMANDS`, more reading (`find`, `jq`, `cd`, `cut`, …), `git add` and
+  `git commit` (local; pushing stays SAF-2/SAF-5), and common project checks (`npm test`,
+  `npm run test|lint|typecheck|check|build|format`, `npx tsc`, `cargo test|check|clippy|fmt|build`,
+  `go test|vet|build`, `pytest`, `make test|check|lint`, …). A part that writes a file (`>`), runs
+  another command (`$(…)`, backticks) or uses `find -exec`/`-delete` is not harmless.
 - `security.agent_allowed_commands` adds more (for example `npm test`, `go test`). Each entry
-  `c` allows `Bash(c)` and `Bash(c:*)`.
+  `c` allows `Bash(c)` and `Bash(c:*)`, and the hook counts it as harmless.
 - The deny list (`agent_disallowed_commands`, no push or network for actors without them, SAF-2,
   SAF-3) still wins over both.
-- Verified by: `adapters: claude argv carries permission mode and mcp config`
+- When a command mode (ENG-18) refuses a command, its message tells a step agent to ask the owner
+  once with `tcb_ask`, keep working on what does not depend on it, and run the command again when
+  the answer says it is allowed; it tells the coordinator to ask the owner in its terminal and then
+  use `allow_command`. Every step agent's prompt also says the owner reads only the coordinator and
+  how to ask.
+- Verified by: `adapters: claude argv carries permission mode and mcp config`,
+  `commands: harmless commands never need the person`,
+  `commands: a command that writes or runs something else is not harmless`,
+  `security: a refused command tells the agent to ask once through the coordinator`
 
 ### ENG-21 · Sources check by themselves
 

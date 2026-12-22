@@ -339,7 +339,7 @@ export class WfServer {
       this.clients.delete(ws);
     });
     ws.on('message', (raw) => {
-      let m: { t: string; session?: string; data?: string; cols?: number; rows?: number; ro?: boolean };
+      let m: { t: string; session?: string; data?: string; cols?: number; rows?: number; ro?: boolean; direct?: boolean };
       try {
         m = JSON.parse(String(raw));
       } catch {
@@ -350,7 +350,10 @@ export class WfServer {
         const row = this.e.store.session(m.session);
         if (!row) return send(ws, { t: 'error', error: `no session ${m.session}` });
         st.attached = m.session;
-        st.ro = !!m.ro || !row.interactive;
+        // UI-13: on an item with a coordinator the page types only into the coordinator; other
+        // agents are watched. `tcb attach` (direct) can still reach them from a shell.
+        const watchOnly = !m.direct && row.role !== 'coordinator' && row.item_id !== null && this.e.store.sessions(row.item_id).some((s) => s.role === 'coordinator');
+        st.ro = !!m.ro || !row.interactive || watchOnly;
         this.hub.viewers.set(m.session, (this.hub.viewers.get(m.session) ?? 0) + 1);
         send(ws, { t: 'replay', session: m.session, data: this.e.sessions.replay(row.log), ro: st.ro, live: !!this.e.sessions.get(m.session), view: this.hub.sessionView(row) });
         if (!this.e.sessions.get(m.session) && row.role === 'coordinator') void this.hub.wake(m.session);
