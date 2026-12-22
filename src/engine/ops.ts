@@ -294,10 +294,10 @@ export async function upgradeAll(e: Engine, reason: string, by = 'owner'): Promi
 
 export type Section = 'your_move' | 'agent_working' | 'waiting' | 'done';
 export const SECTION_TITLES: Record<Section, string> = {
-  your_move: '🫵 Your move',
-  agent_working: '🤖 Agent working',
-  waiting: '💤 Waiting',
-  done: '✅ Done',
+  your_move: 'Needs you',
+  agent_working: 'Working',
+  waiting: 'Waiting',
+  done: 'Done',
 };
 
 /** One section per item, with a short reason (ENG-14). */
@@ -325,7 +325,7 @@ export function sectionOf(e: Engine, item: Item, coordinatorDown = false): { sec
     const step = wf.stages[r.stage]?.steps.find((x) => x.id === r.step);
     // ENG-18: the coordinator leads the interview in its own terminal
     if (r.stage === INTERVIEW_STAGE && s?.role === 'coordinator') return { section: 'your_move', reason: 'the coordinator interviews you before work starts' };
-    if (step?.session?.talk === 'required' && !s?.last_input_at && r.status === 'running') return { section: 'your_move', reason: `talk to ${r.step} through the coordinator` };
+    if (step?.session?.talk === 'required' && !s?.last_input_at && r.status === 'running') return { section: 'your_move', reason: `talk to ${r.step}: it wants to go through this with you` };
     const patterns = (s?.flags.prompt_patterns as string[] | undefined) ?? [];
     if (live && waitsForPerson(live.tail, patterns)) return { section: 'your_move', reason: withAsk(`${r.step} waits for a permission`, live.screen()) };
     const idle = e.clock.ms(step?.idle_timeout ?? e.global().defaults.idle_timeout);

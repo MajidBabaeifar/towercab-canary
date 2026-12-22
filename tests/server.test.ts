@@ -86,7 +86,7 @@ test('api: state lists sections and invalid banner', async () => {
     let s = b.srv.state();
     assert.deepEqual(
       s.sections.map((x) => x.title),
-      ['🫵 Your move', '🤖 Agent working', '💤 Waiting', '✅ Done'],
+      ['Needs you', 'Working', 'Waiting', 'Done'],
     );
     assert.equal(s.sections[0].items[0].reason, 'waits for your approval (G1)');
     assert.equal(s.sections[0].items[0].stage_title, 'a');

@@ -14,7 +14,7 @@ actors:
   asker: { adapter: mock, mock: mocks/ask.yaml }
   builder: { adapter: mock, permissions: edit, mock: mocks/slow.yaml }
 defaults: { session: { context: fresh }, workspace: none, person_quiet: PT60S }
-coordinator: { actor: agent, prompt: prompts/p.md, ${coord} }
+coordinator: { actor: agent, prompt: prompts/p.md, start: always, ${coord} }
 ${extra}stages:
 ${stages}`;
 const files = { 'mocks/ask.yaml': '- ask: which table?\n- sleep: 600000\n', 'mocks/slow.yaml': '- sleep: 600000\n' };

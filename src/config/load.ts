@@ -1113,7 +1113,7 @@ function buildHost(ctx: Ctx, key: 'coordinator', v: unknown, actors: Record<stri
     return undefined;
   }
   const allowed = ['actor', 'prompt', 'inform', 'debounce', 'hibernate_after', 'own_initiative', 'max_own_actions_per_hour'];
-  if (key === 'coordinator') allowed.push('relay_timeout', 'final_grace', 'edits');
+  if (key === 'coordinator') allowed.push('relay_timeout', 'final_grace', 'edits', 'start');
   keys(ctx, [key], v, allowed);
   const actor = str(ctx, [key, 'actor'], v.actor, true) ?? '';
   if (actor && actors[actor]?.kind !== 'agent') ctx.err([key, 'actor'], 'E104', `'${actor}' is not an agent actor`);
@@ -1125,6 +1125,8 @@ function buildHost(ctx: Ctx, key: 'coordinator', v: unknown, actors: Record<stri
   for (const [i, e] of inform.entries()) if (!INFORM_EVENTS.includes(e)) ctx.err([key, 'inform', i], 'E104', `unknown event '${e}'`);
   const edits = v.edits ?? 'never';
   if (edits !== 'never' && edits !== 'while_no_writer') ctx.err([key, 'edits'], 'E103', 'must be never or while_no_writer');
+  const start = v.start ?? 'on_demand';
+  if (start !== 'on_demand' && start !== 'always') ctx.err([key, 'start'], 'E103', 'must be on_demand or always');
   return {
     actor,
     prompt: String(v.prompt ?? ''),
@@ -1136,6 +1138,7 @@ function buildHost(ctx: Ctx, key: 'coordinator', v: unknown, actors: Record<stri
     own_initiative: v.own_initiative !== false,
     max_own_actions_per_hour: Number(v.max_own_actions_per_hour ?? 6),
     edits: edits as 'never' | 'while_no_writer',
+    start: start === 'always' ? 'always' : 'on_demand',
   };
 }
 

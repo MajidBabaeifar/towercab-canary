@@ -1,607 +1,201 @@
-// The tcb page (UI-1..UI-15): items by section on the left; on the right the item's identity, a box
-// saying what needs you (answered through the coordinator), session tabs (Outputs, the coordinator's
-// real terminal, step agents opening on their outputs) and the chosen view.
+// The Towercab page (specs/ui.md): a rail with every item by who has to act, and on the right
+// either the home page (what needs you, what is moving, what finished) or one item.
 
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
 import { render } from 'preact';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import '@xterm/xterm/css/xterm.css';
+import { age, api, conn, connect, go, listeners, parseHash, repoName, type Detail, type Msg, type Row, type State } from './api.ts';
+import { Home } from './home.tsx';
+import { ITEM_TABS, ItemView } from './item.tsx';
+import { Act, Dot, Kbd, Modal, sectionDot, Stepper, Toasts, toast } from './parts.tsx';
 import './style.css';
 
-type Progress = { phase: string; state: 'done' | 'current' | 'todo'; gate: boolean };
-type Row = {
-  id: number;
-  key: string;
-  ext_key: string | null;
-  title: string;
-  name: string;
-  status: string;
-  stage: string;
-  stage_title: string | null;
-  visit: number;
-  max_visits: number | 'unbounded';
-  entered_at: number;
-  section: string;
-  reason: string;
-  progress: Progress[];
-  rev: number;
-  old: boolean;
-};
-type SessionView = {
-  id: string;
-  role: string;
-  name: string;
-  state: string;
-  glyph: 'working' | 'needs_you' | 'idle' | 'done' | 'asleep' | 'crashed';
-  live: boolean;
-  adapter: string | null;
-  actor: string | null;
-  permissions: string | null;
-  interactive: boolean;
-  step_run: number | null;
-  started_at: number;
-  ended_at: number | null;
-  exit_code: number | null;
-};
-type State = {
-  workflow: { name: string; version: number; levels: string[]; level_notes: Record<string, string> } | null;
-  invalid: string[] | null;
-  stale: string | null;
-  sections: { id: string; title: string; items: Row[] }[];
-  your_move: number;
-  counts: { working: number };
-};
-type Open = { id: number; kind: string; ref: string; prompt: string | null; choices: string[]; labels: Record<string, string>; comment: unknown; relayed: boolean; from: string | null; by: string | null };
-type Attention = { what: string; who: string; why: string | null; session: string | null };
-type Message = { ts: number; kind: 'question' | 'relayed'; from: string; to: string; text: string; session: string | null; open: boolean; answer: string | null };
-type StepView = {
-  id: number;
-  stage: string;
-  stage_title: string;
-  entry: number;
-  visit: number;
-  step: string;
-  actor: string | null;
-  kind: string | null;
-  attempt: number;
-  status: string;
-  outcome: string | null;
-  error: string | null;
-  outputs: Record<string, unknown>;
-  session: string | null;
-  started_at: number;
-  ended_at: number | null;
-  meaning: string;
-};
-type Detail = {
-  id: string;
-  key: string | null;
-  title: string;
-  name: string;
-  status: string;
-  autonomy: string;
-  route_title: string;
-  stage: string;
-  stage_title: string;
-  stage_description: string | null;
-  visit: number;
-  max_visits: number | 'unbounded';
-  section: string;
-  reason: string;
-  rev: number;
-  blocked_reason: string | null;
-  ask: string | null;
-  context: { from: string | null; fromTitle: string | null; outcome: string | null; reason: string; text: string | null; question: string | null };
-  open: Open[];
-  attention: Attention | null;
-  commands: { mode: string | null; modes: Record<string, string>; allowed: string[] };
-  messages: Message[];
-  sessions: SessionView[];
-  steps: StepView[];
-  trail: { ts: number; stage: string; visit: number; reason: string }[];
-};
-
-async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const data = (await r.json().catch(() => ({}))) as { error?: string };
-  if (!r.ok) throw new Error(data.error ?? `HTTP ${r.status}`);
-  return data as T;
-}
-
-// ------------------------------------------------------------ one socket for the page
-type Msg = { t: string; session?: string; data?: string; ro?: boolean; live?: boolean; error?: string; view?: SessionView };
-const listeners = new Set<(m: Msg) => void>();
-let socket: WebSocket | null = null;
-const queue: string[] = [];
-function connect() {
-  socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
-  socket.onopen = () => {
-    while (queue.length) socket?.send(queue.shift() as string);
-  };
-  socket.onmessage = (e) => {
-    const m = JSON.parse(e.data) as Msg;
-    for (const l of listeners) l(m);
-  };
-  socket.onclose = () => setTimeout(connect, 1000);
-}
-function wsSend(m: unknown) {
-  const s = JSON.stringify(m);
-  if (socket?.readyState === 1) socket.send(s);
-  else queue.push(s);
-}
-
-/** #/<item>, #/<item>/outputs, #/<item>/<session>, #/<item>/<session>/terminal (UI-7, UI-14). */
-function parseHash(): { item?: string; tab?: string; terminal?: boolean } {
-  const [, a, b, c] = location.hash.split('/');
-  return a ? { item: decodeURIComponent(a), tab: b ? decodeURIComponent(b) : undefined, terminal: c === 'terminal' } : {};
-}
-
-function age(ts: number, now: number): string {
-  const s = Math.max(0, Math.round((now - ts) / 1000));
-  if (s < 60) return `${s}s`;
-  if (s < 3600) return `${Math.round(s / 60)}m`;
-  if (s < 86400) return `${Math.round(s / 3600)}h`;
-  return `${Math.round(s / 86400)}d`;
-}
-
-const GLYPH: Record<string, string> = { needs_you: '●', working: '◐', idle: '○', waiting: '○', done: '✓', asleep: '☾', crashed: '✕', stopped: '–' };
-function rowGlyph(r: Row): string {
-  if (r.section === 'your_move') return 'needs_you';
-  if (r.section === 'agent_working') return 'working';
-  if (r.section === 'waiting') return 'waiting';
-  return r.status === 'done' ? 'done' : 'stopped';
-}
-function G({ s, title }: { s: string; title?: string }) {
-  return (
-    <span class={`g ${s}`} title={title ?? s.replace('_', ' ')}>
-      {GLYPH[s] ?? '·'}
-    </span>
-  );
-}
-
-const PERMISSION_NAMES: Record<string, string> = { read_only: 'read-only (no edits)', edit: 'accepts edits', auto: 'auto (no prompts)' };
-
-function visitText(visit: number, max: number | 'unbounded'): string {
-  if (visit <= 1) return '';
-  return max === 'unbounded' ? ` ×${visit}` : ` ${visit}/${max}`;
-}
-
-// ------------------------------------------------------------ sidebar
-
-function SidebarRow({ r, sel, now, onClick }: { r: Row; sel: boolean; now: number; onClick: () => void }) {
-  return (
-    <div class={`row ${sel ? 'sel' : ''}`} onClick={onClick} title={`${r.name}\n${r.stage_title ?? r.status}: ${r.reason}`}>
-      <div class="l1">
-        <G s={rowGlyph(r)} />
-        <span class="key">{r.ext_key ?? r.key}</span>
-        <span class="title">{r.title}</span>
-        <span class="age">{age(r.section === 'done' ? r.entered_at : r.entered_at, now)}</span>
-      </div>
-      <div class="l2">
-        {r.stage_title && (
-          <span class="stage">
-            {r.stage_title}
-            {visitText(r.visit, r.max_visits)}
-          </span>
-        )}
-        <span class="reason">{r.stage_title ? `· ${r.reason}` : r.reason}</span>
-      </div>
-      {r.progress.length > 0 && (
-        <div class="strip">
-          {r.progress.map((p) => (
-            <div class={`seg ${p.state}`} title={`${p.phase}: ${p.state}`} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ------------------------------------------------------------ terminal
-
-function Term({ session, view, back }: { session: string; view?: SessionView; back?: () => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [info, setInfo] = useState<{ live: boolean; ro: boolean; view?: SessionView }>({ live: true, ro: true, view });
-  useEffect(() => {
-    const term = new Terminal({
-      fontSize: 13,
-      fontFamily: "ui-monospace, 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace",
-      cursorBlink: true,
-      theme: { background: '#0b0d10', foreground: '#dde3ec' },
-      scrollback: 20000,
-      allowProposedApi: true,
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(ref.current as HTMLDivElement);
-    const doFit = () => {
-      try {
-        fit.fit();
-        wsSend({ t: 'resize', cols: term.cols, rows: term.rows });
-      } catch {
-        /* hidden */
-      }
-    };
-    let ro = true;
-    const onMsg = (m: Msg) => {
-      if (m.session !== session) return;
-      if (m.t === 'replay') {
-        term.reset();
-        term.write(m.data ?? '');
-        ro = !!m.ro;
-        setInfo({ live: !!m.live, ro, view: m.view });
-      } else if (m.t === 'data') {
-        term.write(m.data ?? '');
-        setInfo((i) => (i.live ? i : { ...i, live: true }));
-      } else if (m.t === 'exit') setInfo((i) => ({ ...i, live: false }));
-    };
-    listeners.add(onMsg);
-    wsSend({ t: 'attach', session });
-    const sub = term.onData((d) => {
-      if (!ro) wsSend({ t: 'input', data: d });
-    });
-    const obs = new ResizeObserver(doFit);
-    obs.observe(ref.current as HTMLDivElement);
-    setTimeout(doFit, 50);
-    term.focus();
-    return () => {
-      listeners.delete(onMsg);
-      sub.dispose();
-      obs.disconnect();
-      wsSend({ t: 'detach' });
-      term.dispose();
-    };
-  }, [session]);
-  const v = info.view ?? view;
-  const host = v?.role === 'coordinator';
-  const wake = () => api('POST', `/api/sessions/${session}/send`, { text: '', submit: true }).catch(() => {});
-  return (
-    <div class="pane">
-      <div class="chrome">
-        <span>{v ? `${v.name} · ${v.adapter ?? v.role}${v.permissions ? ` · ${PERMISSION_NAMES[v.permissions] ?? v.permissions}` : ''}` : session}</span>
-        {info.ro && <span>{info.live ? 'watch only' : 'read-only replay'}</span>}
-        <span class="spacer" />
-        {back && (
-          <button class="link" onClick={back}>
-            ← outputs
-          </button>
-        )}
-        <span>{session}</span>
-      </div>
-      {info.ro && info.live && v && !host && (
-        <div class="note">
-          You can watch this agent here, but not type to it: what you type would not be seen by the coordinator. Answer through the coordinator, which
-          passes it on and records it.
-        </div>
-      )}
-      <div class="term" ref={ref} />
-      {!info.live && v?.glyph === 'asleep' && (
-        <div class="overlay">
-          <G s="asleep" />
-          <span>{host ? 'The coordinator is asleep. It wakes when you type, or now:' : 'This session is asleep.'}</span>
-          <span class="spacer" />
-          <button class="primary" onClick={wake}>
-            Wake
-          </button>
-        </div>
-      )}
-      {!info.live && v?.glyph === 'crashed' && (
-        <div class="overlay bad">
-          <G s="crashed" />
-          <span>
-            {v.name} exited{v.exit_code !== null ? ` with code ${v.exit_code}` : ''}. tcb restarts a crashed coordinator up to 3 times.
-          </span>
-          <span class="spacer" />
-          {host && <button onClick={wake}>Restart</button>}
-        </div>
-      )}
-      {!info.live && v && !host && v.glyph !== 'crashed' && v.glyph !== 'asleep' && (
-        <div class="overlay">
-          <G s={v.exit_code ? 'crashed' : 'done'} />
-          <span>Session ended{v.exit_code !== null ? ` (exit ${v.exit_code})` : ''}. This is its replay.</span>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ------------------------------------------------------------ outputs (UI-8)
-
-function Value({ v }: { v: unknown }) {
-  if (v === null || v === undefined) return <span class="sub">—</span>;
-  if (Array.isArray(v)) return <span>{v.map((x) => (typeof x === 'object' ? JSON.stringify(x) : String(x))).join(', ') || '—'}</span>;
-  if (typeof v === 'object') return <span class="mono">{JSON.stringify(v)}</span>;
-  return <span>{String(v)}</span>;
-}
-
-function Output({ name, value }: { name: string; value: unknown }) {
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const o = value as Record<string, unknown>;
-    const verdict = typeof o.verdict === 'string' ? o.verdict : null;
-    const lead = (['summary', 'notes', 'question', 'message'] as const).find((k) => typeof o[k] === 'string' && o[k]);
-    const rest = Object.entries(o).filter(([k]) => k !== 'verdict' && k !== lead);
-    return (
-      <div>
-        {verdict && <span class={`pill ${verdict === 'pass' ? 'pass' : 'fail'}`}>{verdict.toUpperCase()}</span>}
-        {lead && <div class="body">{String(o[lead])}</div>}
-        {rest.length > 0 && (
-          <table>
-            {rest.map(([k, v]) => (
-              <tr>
-                <td>{k}</td>
-                <td>
-                  <Value v={v} />
-                </td>
-              </tr>
-            ))}
-          </table>
-        )}
-      </div>
-    );
+const SEEN = 'tcb.seen';
+const readSeen = (): Record<string, number> => {
+  try {
+    return JSON.parse(localStorage.getItem(SEEN) ?? '{}') as Record<string, number>;
+  } catch {
+    return {};
   }
-  return (
-    <table>
-      <tr>
-        <td>{name}</td>
-        <td>
-          <Value v={value} />
-        </td>
-      </tr>
-    </table>
-  );
-}
+};
 
-function RunCard({ r, openSession, now }: { r: StepView; openSession: (s: string) => void; now: number }) {
-  const [raw, setRaw] = useState(false);
-  const dur = r.ended_at ? age(r.started_at, r.ended_at) : null;
-  const when = r.ended_at ? `finished ${age(r.ended_at, now)} ago, took ${dur}` : `started ${age(r.started_at, now)} ago`;
-  const pill = r.status === 'running' || r.status === 'queued' || r.status === 'waiting' ? 'run_' : r.status === 'failed' ? 'fail' : r.outcome && r.outcome !== 'pass' ? 'other' : 'pass';
-  const label = r.status === 'passed' ? (r.outcome && r.outcome !== 'pass' ? r.outcome : 'done') : r.status;
-  const outs = Object.entries(r.outputs).filter(([k]) => k !== 'outcome');
-  return (
-    <div class="run">
-      <div class="top">
-        <span class="name">{r.step}</span>
-        <span class="sub">
-          {r.stage_title}
-          {r.visit > 1 ? ` (visit ${r.visit})` : ''} · {r.actor ?? r.kind}
-          {r.attempt > 1 ? ` · try ${r.attempt}` : ''} · {when}
-        </span>
-        <span class={`pill ${pill}`}>{label}</span>
-        <span class="spacer" />
-        {outs.length > 0 && (
-          <button class="ghost" onClick={() => setRaw(!raw)}>
-            {raw ? 'formatted' : 'raw JSON'}
-          </button>
-        )}
-        {r.session && (
-          <button class="ghost" onClick={() => openSession(`${r.session}/terminal`)}>
-            open terminal
-          </button>
-        )}
-      </div>
-      <div class="meaning">{r.meaning}</div>
-      {raw ? <pre>{JSON.stringify(r.outputs, null, 2)}</pre> : outs.map(([k, v]) => <Output name={k} value={v} />)}
-      {r.error && <div class="err">{r.error}</div>}
-    </div>
-  );
-}
+// ------------------------------------------------------------ rail
 
-function DiffBlock({ item }: { item: string }) {
-  const [stat, setStat] = useState<string | null>(null);
-  const [full, setFull] = useState<string | null>(null);
-  useEffect(() => {
-    api<{ diff: string }>('GET', `/api/items/${item}/diff?stat=1`).then((d) => setStat(d.diff), () => setStat(''));
-  }, [item]);
-  if (!stat) return null;
+function RailRow({ r, sel, now, unread }: { r: Row; sel: boolean; now: number; unread: boolean }) {
   return (
-    <div class="run">
-      <div class="top">
-        <span class="name">Changes in the workspace</span>
-        <span class="sub">against the base branch</span>
-        <span class="spacer" />
-        <button class="ghost" onClick={() => (full ? setFull(null) : api<{ diff: string }>('GET', `/api/items/${item}/diff`).then((d) => setFull(d.diff)))}>
-          {full ? 'hide diff' : 'show diff'}
-        </button>
-      </div>
-      <pre>
-        {(full ?? stat).split('\n').map((l) => (
-          <div class={l.startsWith('+') && !l.startsWith('+++') ? 'diff-add' : l.startsWith('-') && !l.startsWith('---') ? 'diff-del' : l.startsWith('@@') ? 'diff-hunk' : ''}>{l || ' '}</div>
-        ))}
-      </pre>
-    </div>
-  );
-}
-
-/** UI-13, UI-14: questions agents asked and what the coordinator passed on, oldest first. */
-function Conversation({ msgs, now }: { msgs: Message[]; now: number }) {
-  if (!msgs.length) return null;
-  return (
-    <div class="run">
-      <div class="top">
-        <span class="name">Questions and answers</span>
-        <span class="sub">agents ask the coordinator; it passes your answers on</span>
-      </div>
-      {msgs.map((m) => (
-        <div class={`msg ${m.kind}`}>
-          <span class="sub">
-            {m.from} → {m.to} · {age(m.ts, now)} ago
-            {m.kind === 'question' ? (m.open ? ' · waiting for an answer' : ' · answered') : ''}
-          </span>
-          <div class="body">{m.text}</div>
+    <a class={`row ${sel ? 'sel' : ''} ${r.section}`} href={`#/${r.key}`} title={`${r.title}\n${r.stage_title ?? r.status}: ${r.reason}`}>
+      <Dot s={sectionDot(r.section, r.status)} />
+      <div class="row-main">
+        <div class="row-t">
+          <span class="title">{r.title}</span>
+          {unread && <span class="unread" title="Changed since you last looked" />}
+          <span class="age">{age(r.section === 'done' ? r.updated_at : r.section_since, now)}</span>
         </div>
-      ))}
-    </div>
-  );
-}
-
-/** UI-14: an agent's tab opens on what it produced; its terminal is one link away. */
-function AgentView({ d, s, now, openSession, openTerminal }: { d: Detail; s: SessionView; now: number; openSession: (x: string) => void; openTerminal: () => void }) {
-  const base = s.name.split('/')[0];
-  const runs = d.steps.filter((r) => r.step === base && r.status !== 'skipped').slice().reverse();
-  const msgs = d.messages.filter((m) => m.session === s.id || m.from === s.name || m.to === s.name || m.from === base || m.to === base);
-  const question = msgs.filter((m) => m.kind === 'question').at(-1);
-  return (
-    <div class="outputs">
-      <div class="agent-h">
-        <G s={s.glyph} />
-        <span class="name">{s.name}</span>
-        <span class="sub">
-          {s.actor ?? s.role}
-          {s.permissions ? ` · ${PERMISSION_NAMES[s.permissions] ?? s.permissions}` : ''}
-          {d.commands.mode ? ` · commands: ${d.commands.mode}` : ''}
-        </span>
-        <span class="spacer" />
-        <button class="link" onClick={openTerminal} title="Watch its live terminal">
-          open terminal
-        </button>
-      </div>
-      {question && (
-        <div class={`run ${question.open ? 'asking' : ''}`}>
-          <div class="top">
-            <span class="name">Latest question</span>
-            <span class="sub">
-              {age(question.ts, now)} ago · {question.open ? 'waiting for an answer through the coordinator' : 'answered'}
+        <div class="row-s">
+          <span class="key">{r.ext_key ?? r.key}</span>
+          {r.section === 'done' ? (
+            <span>{r.status}{r.repo ? ` · ${repoName(r.repo)}` : ''}</span>
+          ) : (
+            <span>
+              {r.stage_title}
+              {r.visit > 1 ? ` ×${r.visit}` : ''} · {r.reason}
             </span>
-          </div>
-          <div class="body">{question.text}</div>
-          {question.answer && <div class="meaning">Answer passed on: {question.answer}</div>}
-        </div>
-      )}
-      {runs.length === 0 && !question && <div class="sub">{s.role === 'helper' ? 'A helper of the coordinator; it reports in the coordinator.' : 'Nothing produced yet.'}</div>}
-      {runs.map((r) => (
-        <RunCard r={r} openSession={openSession} now={now} />
-      ))}
-      <Conversation msgs={msgs} now={now} />
-    </div>
-  );
-}
-
-function Outputs({ d, openSession, now }: { d: Detail; openSession: (s: string) => void; now: number }) {
-  // group step runs by stage entry, newest first; the current entry and the one before it open
-  const groups = useMemo(() => {
-    const m = new Map<number, StepView[]>();
-    for (const s of d.steps.filter((x) => x.status !== 'skipped' && x.status !== 'cancelled')) m.set(s.entry, [...(m.get(s.entry) ?? []), s]);
-    return [...m.entries()].sort((a, b) => b[0] - a[0]);
-  }, [d.steps]);
-  const [openG, setOpenG] = useState<Record<number, boolean>>({});
-  return (
-    <div class="outputs">
-      <div class="sub intro">
-        What this item's steps produced, newest first. Each card says which step made it, when, and what it meant for the item.
-      </div>
-      <DiffBlock item={d.id} />
-      {groups.length === 0 && <div class="sub">No step has run yet.</div>}
-      {groups.map(([entry, runs], i) => {
-        const first = runs[0];
-        const open = openG[entry] ?? i < 2;
-        const failed = runs.some((r) => r.status === 'failed' || (r.outcome && !['pass', null].includes(r.outcome)));
-        return (
-          <div>
-            <div class="visit-h" onClick={() => setOpenG({ ...openG, [entry]: !open })}>
-              <span>{open ? '▾' : '▸'}</span>
-              <span>
-                {first.stage_title}
-                {first.visit > 1 ? ` · visit ${first.visit}` : ''}
-              </span>
-              {!open && <span>{failed ? '· ended with a problem' : '· ok'}</span>}
-            </div>
-            {open && runs.slice().reverse().map((r) => <RunCard r={r} openSession={openSession} now={now} />)}
-          </div>
-        );
-      })}
-      <Conversation msgs={d.messages} now={now} />
-    </div>
-  );
-}
-
-// ------------------------------------------------------------ the box (UI-11, UI-12)
-
-/** What needs you and which agent it concerns. You answer in the coordinator's terminal; the box
- * goes away once the coordinator has passed your answer on. */
-function AttentionBox({ d, openSession }: { d: Detail; openSession: (s: string) => void }) {
-  const a = d.attention;
-  if (!a) return null;
-  const coord = d.sessions.find((s) => s.role === 'coordinator');
-  return (
-    <div class={`card ${d.status === 'blocked' ? 'blocked' : ''}`}>
-      <div class="ask">
-        <span class="what">{a.what}</span>
-        <span class="who">concerns {a.who}</span>
-      </div>
-      {a.why && <div class="why">{a.why}</div>}
-      <div class="actions">
-        {coord ? (
-          <a class="link" href={`#/${d.id}/${coord.id}`}>
-            Answer in the coordinator →
-          </a>
-        ) : (
-          <span class="sub">This flow has no coordinator: answer with the tcb command.</span>
-        )}
-        {a.session && (
-          <button class="link" onClick={() => openSession(`${a.session}/terminal`)}>
-            watch its terminal
-          </button>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ------------------------------------------------------------ header (identity + actions menu)
-
-function Header({ d, refresh, levels, notes }: { d: Detail; refresh: () => void; levels: string[]; notes: Record<string, string> }) {
-  const [open, setOpen] = useState(false);
-  const op = async (action: string, args: string[] = []) => {
-    setOpen(false);
-    const reason = prompt(`Reason for ${action}${args.length ? ` ${args.join(' ')}` : ''}:`);
-    if (!reason) return;
-    try {
-      await api('POST', `/api/items/${d.id}/op`, { action, args, reason, rev: d.rev });
-      refresh();
-    } catch (e) {
-      alert((e as Error).message);
-    }
-  };
-  const ask = (q: string) => prompt(q)?.trim();
-  const final = ['done', 'dropped', 'cancelled'].includes(d.status);
-  return (
-    <div class="header">
-      <span class="key">{d.key ?? d.id}</span>
-      <span class="title">{d.title}</span>
-      <span class="meta">
-        {d.route_title} · {final ? d.status : d.stage_title}
-        {final ? '' : visitText(d.visit, d.max_visits)}
-      </span>
-      <span class="chip" title={notes[d.autonomy] ? `autonomy ${d.autonomy}: ${notes[d.autonomy]}` : 'autonomy'}>
-        {d.autonomy}
-      </span>
-      {d.commands.mode && (
-        <span class="chip" title={`commands: ${d.commands.modes[d.commands.mode] ?? d.commands.mode}${d.commands.allowed.length ? `\nalso allowed: ${d.commands.allowed.join(', ')}` : ''}`}>
-          commands: {d.commands.mode}
-        </span>
-      )}
-      <span class="spacer" />
-      {!final && (
-        <div class="menu">
-          <button class="ghost" onClick={() => setOpen(!open)} title="Actions">
-            ⋯
-          </button>
-          {open && (
-            <div class="menu-list" onMouseLeave={() => setOpen(false)}>
-              {d.status === 'blocked' && <button onClick={() => op('resume')}>Resume</button>}
-              <button onClick={() => { const s = ask('Go to which stage?'); if (s) void op('goto', [s]); }}>Go to stage…</button>
-              <button onClick={() => { const s = ask('Rerun which step of this stage?'); if (s) void op('rerun', [s]); }}>Rerun a step…</button>
-              <button onClick={() => { const s = ask(`Autonomy level:\n${levels.map((l) => `${l}${notes[l] ? ` — ${notes[l]}` : ''}`).join('\n')}`); if (s) void op('set_autonomy', [s]); }}>Set autonomy…</button>
-              <button onClick={() => op('escalate')}>Escalate next approval</button>
-              <button onClick={() => { const s = ask('Note:'); if (s) void op('note', [s]); }}>Add a note…</button>
-              <button onClick={() => op('cancel')}>Cancel item</button>
-            </div>
           )}
         </div>
-      )}
+        {r.section !== 'done' && <Stepper progress={r.progress} compact />}
+      </div>
+    </a>
+  );
+}
+
+// ------------------------------------------------------------ new item (UI-3)
+
+function NewItem({ state, onClose }: { state: State; onClose: () => void }) {
+  const manual = state.system.sources.filter((s) => s.kind === 'manual');
+  const [title, setTitle] = useState('');
+  const [source, setSource] = useState(manual[0]?.id ?? '');
+  const [repo, setRepo] = useState('');
+  const [level, setLevel] = useState('');
+  const notes = state.workflow?.level_notes ?? {};
+  const create = async () => {
+    const d = await api<Detail>('POST', '/api/items', { title: title.trim(), source: source || undefined, repo: repo || undefined, autonomy: level || undefined });
+    onClose();
+    toast(`Created ${d.id}`);
+    go(`/${d.id}`);
+  };
+  return (
+    <Modal title="New item" onClose={onClose}>
+      <label class="field">
+        <span>What do you want?</span>
+        <textarea
+          rows={3}
+          value={title}
+          placeholder="One line is enough. If something is missing, you are asked before work starts."
+          onInput={(e) => setTitle((e.target as HTMLTextAreaElement).value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && title.trim()) void create().catch(() => {});
+          }}
+        />
+      </label>
+      <div class="field-row">
+        {manual.length > 1 && (
+          <label class="field">
+            <span>Start as</span>
+            <select value={source} onChange={(e) => setSource((e.target as HTMLSelectElement).value)}>
+              {manual.map((s) => (
+                <option value={s.id}>{s.id}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label class="field">
+          <span>Repository</span>
+          <select value={repo} onChange={(e) => setRepo((e.target as HTMLSelectElement).value)}>
+            <option value="">Decide later</option>
+            {state.system.repos.map((r) => (
+              <option value={r}>{r}</option>
+            ))}
+          </select>
+        </label>
+        <label class="field">
+          <span>Autonomy</span>
+          <select value={level} onChange={(e) => setLevel((e.target as HTMLSelectElement).value)}>
+            <option value="">Default</option>
+            {(state.workflow?.levels ?? []).map((l) => (
+              <option value={l}>{l}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      {level && notes[level] && <p class="muted">{level}: {notes[level]}</p>}
+      <div class="modal-f">
+        <span class="muted hint">Ctrl+Enter</span>
+        <button onClick={onClose}>Cancel</button>
+        <Act class="primary" disabled={!title.trim()} onAct={create}>
+          Create
+        </Act>
+      </div>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------ command palette (UI-22)
+
+type Cmd = { id: string; title: string; hint?: string; group: string; run: () => void; dot?: string };
+
+function Palette({ cmds, onClose }: { cmds: Cmd[]; onClose: () => void }) {
+  const [q, setQ] = useState('');
+  const [at, setAt] = useState(0);
+  const list = useMemo(() => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    return cmds.filter((c) => words.every((w) => `${c.title} ${c.hint ?? ''} ${c.group}`.toLowerCase().includes(w))).slice(0, 40);
+  }, [q, cmds]);
+  useEffect(() => setAt(0), [q]);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.querySelector('.sel')?.scrollIntoView({ block: 'nearest' }), [at]);
+  const run = (c?: Cmd) => {
+    if (!c) return;
+    onClose();
+    c.run();
+  };
+  return (
+    <div class="scrim top" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div class="palette" role="dialog" aria-label="Search and commands">
+        <input
+          autofocus
+          ref={(el) => el?.focus()}
+          value={q}
+          placeholder="Jump to an item or run a command…"
+          onInput={(e) => setQ((e.target as HTMLInputElement).value)}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') { e.preventDefault(); setAt(Math.min(list.length - 1, at + 1)); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); setAt(Math.max(0, at - 1)); }
+            else if (e.key === 'Enter') run(list[at]);
+            else if (e.key === 'Escape') onClose();
+          }}
+        />
+        <div class="palette-list" ref={ref}>
+          {list.length === 0 && <div class="muted pad">Nothing matches.</div>}
+          {list.map((c, i) => (
+            <>
+              {(i === 0 || list[i - 1].group !== c.group) && <div class="palette-g">{c.group}</div>}
+              <button class={i === at ? 'sel' : ''} onMouseEnter={() => setAt(i)} onClick={() => run(c)}>
+                {c.dot && <Dot s={c.dot} />}
+                <span class="title">{c.title}</span>
+                {c.hint && <span class="muted">{c.hint}</span>}
+              </button>
+            </>
+          ))}
+        </div>
+      </div>
     </div>
+  );
+}
+
+function Help({ onClose }: { onClose: () => void }) {
+  const keys: [string, string][] = [
+    ['Ctrl K', 'Search items and commands'],
+    ['Ctrl Shift Y', 'Next item that needs you'],
+    ['Ctrl Shift ↑ ↓', 'Previous or next item'],
+    ['Ctrl Shift H', 'Today'],
+    ['Alt 1 … 4', 'Overview, Changes, Agents, History'],
+    ['Ctrl Enter', 'Send a reply'],
+    ['N', 'New item (when not typing)'],
+    ['?', 'This list (when not typing)'],
+  ];
+  return (
+    <Modal title="Keyboard" onClose={onClose}>
+      <table class="keys">
+        {keys.map(([k, t]) => (
+          <tr>
+            <td><Kbd k={k} /></td>
+            <td>{t}</td>
+          </tr>
+        ))}
+      </table>
+      <p class="muted">Shortcuts with Ctrl+Shift and Alt also work while you type in a terminal.</p>
+    </Modal>
   );
 }
 
@@ -611,56 +205,94 @@ function App() {
   const [state, setState] = useState<State | null>(null);
   const [route, setRoute] = useState(parseHash());
   const [detail, setDetail] = useState<Detail | null>(null);
-  const [width, setWidth] = useState(Number(localStorage.getItem('tcb.sidebar') ?? 360));
+  const [missing, setMissing] = useState('');
+  const [width, setWidth] = useState(Number(localStorage.getItem('tcb.rail') ?? 320));
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({ done: true });
   const [showOlder, setShowOlder] = useState(false);
-  const [line, setLine] = useState('');
-  const [createErr, setCreateErr] = useState('');
   const [now, setNow] = useState(Date.now());
+  const [up, setUp] = useState(true);
+  const [dialog, setDialog] = useState<'new' | 'palette' | 'help' | null>(null);
+  const [theme, setTheme] = useState(localStorage.getItem('tcb.theme') ?? 'auto');
+  const [filter, setFilter] = useState('');
+  // when you last looked at each item and at the home page, kept in this browser (UI-21)
+  const [seen, setSeen] = useState(readSeen);
+  const since = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('tcb.theme', theme);
+  }, [theme]);
 
   const load = useCallback(async () => {
     const s = await api<State>('GET', '/api/state').catch(() => null);
     if (s) setState(s);
     const r = parseHash();
-    if (r.item) setDetail(await api<Detail>('GET', `/api/items/${r.item}`).catch(() => null));
-    else setDetail(null);
+    if (r.item) {
+      try {
+        setDetail(await api<Detail>('GET', `/api/items/${r.item}`));
+        setMissing('');
+      } catch (e) {
+        setDetail(null);
+        setMissing((e as Error).message);
+      }
+    } else setDetail(null);
   }, []);
 
   useEffect(() => {
     connect();
     const onMsg = (m: Msg) => {
       if (m.t === 'changed') void load();
+      if (m.t === 'conn') setUp(conn.up);
     };
     listeners.add(onMsg);
     const onHash = () => {
       setRoute(parseHash());
       void load();
     };
+    const onNew = () => setDialog('new');
     addEventListener('hashchange', onHash);
+    addEventListener('tcb:new', onNew);
     const tick = setInterval(() => setNow(Date.now()), 15000);
     void load();
     return () => {
       listeners.delete(onMsg);
       removeEventListener('hashchange', onHash);
+      removeEventListener('tcb:new', onNew);
       clearInterval(tick);
     };
   }, [load]);
 
+  // remember when you looked: the view shows what is new against the visit before this one
+  const viewKey = route.item ?? '@home';
+  if (since.current.key !== viewKey) since.current = { key: viewKey, ts: seen[viewKey] ?? 0 };
   useEffect(() => {
-    document.title = state?.your_move ? `(${state.your_move}) tcb` : 'tcb';
+    const mark = () => {
+      const next = { ...readSeen(), [viewKey]: Date.now() };
+      localStorage.setItem(SEEN, JSON.stringify(next));
+      setSeen(next);
+    };
+    const t = setTimeout(mark, 1500);
+    return () => {
+      clearTimeout(t);
+      mark();
+    };
+  }, [viewKey]);
+
+  useEffect(() => {
+    document.title = state?.your_move ? `(${state.your_move}) Towercab` : 'Towercab';
   }, [state?.your_move]);
 
   // a system notification when an item newly needs you (UI-10)
-  const seen = useRef<Set<string> | null>(null);
+  const known = useRef<Set<string> | null>(null);
   useEffect(() => {
     const ym = state?.sections.find((s) => s.id === 'your_move')?.items ?? [];
     const keys = new Set(ym.map((r) => r.key));
-    const prev = seen.current;
-    seen.current = keys;
+    const prev = known.current;
+    known.current = keys;
     if (!prev || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     for (const r of ym) {
       if (prev.has(r.key)) continue;
-      const n = new Notification(`${r.ext_key ?? r.key} needs you`, { body: `${r.title}: ${r.reason}`, tag: r.key });
+      const n = new Notification(`${r.title}`, { body: `Needs you: ${r.reason}`, tag: r.key });
       n.onclick = () => {
         focus();
         go(`/${r.key}`);
@@ -668,169 +300,170 @@ function App() {
     }
   }, [state]);
 
-  // items cancelled or dropped over a day ago stay out of the way until asked for (CLI-13)
-  const shown = useCallback((s: State['sections'][number]) => (showOlder ? s.items : s.items.filter((r) => !r.old)), [showOlder]);
-  const rows = useMemo(() => (state?.sections ?? []).flatMap((s) => (collapsed[s.id] ? [] : shown(s))), [state, collapsed, shown]);
-  const go = (h: string) => {
-    location.hash = h;
-  };
+  const match = useCallback((r: Row) => !filter.trim() || `${r.title} ${r.key} ${r.ext_key ?? ''} ${r.repo ?? ''} ${r.stage_title ?? ''}`.toLowerCase().includes(filter.trim().toLowerCase()), [filter]);
+  const shown = useCallback((s: State['sections'][number]) => (showOlder || filter ? s.items : s.items.filter((r) => !r.old)).filter(match), [showOlder, filter, match]);
+  const rows = useMemo(() => (state?.sections ?? []).flatMap((s) => (collapsed[s.id] && !filter ? [] : shown(s))), [state, collapsed, shown, filter]);
+  const yourMove = state?.sections.find((s) => s.id === 'your_move')?.items ?? [];
+  const nextNeed = useCallback(() => {
+    const at = yourMove.findIndex((x) => x.key === route.item);
+    const next = yourMove[at + 1] ?? yourMove[0];
+    go(next && next.key !== route.item ? `/${next.key}` : '/');
+  }, [yourMove, route.item]);
 
-  // session tabs: Outputs, coordinator, then the latest session of each step / helper / check
-  const tabs = useMemo(() => {
-    if (!detail) return [] as SessionView[];
-    // agents get tabs; scripts, checks and polls open from Outputs (or by deep link)
-    const latest = new Map<string, SessionView>();
-    for (const s of detail.sessions) if (s.role === 'step' || s.role === 'helper' || (s.id === route.tab && s.role !== 'coordinator')) latest.set(s.name, s);
-    const coord = detail.sessions.filter((s) => s.role === 'coordinator');
-    const others = [...latest.values()].sort((a, b) => b.started_at - a.started_at);
-    return [...coord, ...others];
-  }, [detail, route.tab]);
-  const decisionOpen = !!detail && detail.section === 'your_move' && detail.open.some((o) => ['approval', 'person'].includes(o.kind));
-  const coordTab = tabs.find((t) => t.role === 'coordinator');
-  const tab = route.tab ?? (decisionOpen ? 'outputs' : (tabs.find((t) => t.role === 'coordinator')?.id ?? 'outputs'));
-  const openSession = (s: string) => detail && go(`/${detail.id}/${s}`);
-
-  // keyboard shortcuts (UI-6)
+  // shortcuts (UI-6): Ctrl+Shift and Alt ones also work inside a terminal
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!e.ctrlKey || !e.shiftKey) return;
-      const idx = rows.findIndex((r) => r.key === route.item);
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable || !!el.closest('.term'));
       const k = e.key.toLowerCase();
       let handled = true;
-      if (k === 'y') {
-        const ym = state?.sections.find((s) => s.id === 'your_move')?.items ?? [];
-        const at = ym.findIndex((x) => x.key === route.item);
-        const next = ym[at + 1] ?? ym[0];
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && k === 'k') setDialog(dialog === 'palette' ? null : 'palette');
+      else if (e.ctrlKey && e.shiftKey && k === 'y') nextNeed();
+      else if (e.ctrlKey && e.shiftKey && k === 'h') go('/');
+      else if (e.ctrlKey && e.shiftKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        const idx = rows.findIndex((r) => r.key === route.item);
+        const next = rows[e.key === 'ArrowDown' ? idx + 1 : Math.max(0, idx - 1)];
         if (next) go(`/${next.key}`);
-      } else if (e.key === 'ArrowDown') rows[idx + 1] && go(`/${rows[idx + 1].key}`);
-      else if (e.key === 'ArrowUp') rows[Math.max(0, idx - 1)] && go(`/${rows[Math.max(0, idx - 1)].key}`);
-      else if (k === 'o' && detail) go(`/${detail.id}/outputs`);
-      else if (/^Digit[0-9]$/.test(e.code) && detail) {
-        const n = Number(e.code.slice(5));
-        const t = n === 0 ? tabs.find((x) => x.role === 'coordinator') : tabs.filter((x) => x.role !== 'coordinator')[n - 1];
-        if (t) go(`/${detail.id}/${t.id}`);
-      } else handled = false;
+      } else if (e.altKey && /^Digit[1-4]$/.test(e.code) && route.item) go(`/${route.item}/${ITEM_TABS[Number(e.code.slice(5)) - 1].id}`);
+      else if (!typing && !dialog && !e.ctrlKey && !e.metaKey && !e.altKey && k === 'n') setDialog('new');
+      else if (!typing && !dialog && !e.ctrlKey && !e.metaKey && !e.altKey && e.key === '?') setDialog('help');
+      else handled = false;
       if (handled) e.preventDefault();
     };
     addEventListener('keydown', onKey, true);
     return () => removeEventListener('keydown', onKey, true);
-  }, [rows, route, state, detail, tabs]);
+  }, [rows, route, dialog, nextNeed]);
 
   const startResize = (e: MouseEvent) => {
     const x0 = e.clientX;
     const w0 = width;
     let w = w0;
     const move = (m: MouseEvent) => {
-      w = Math.max(240, Math.min(innerWidth * 0.7, w0 + m.clientX - x0));
+      w = Math.max(240, Math.min(innerWidth * 0.5, w0 + m.clientX - x0));
       setWidth(w);
     };
-    const up = () => {
+    const upFn = () => {
       removeEventListener('mousemove', move);
-      removeEventListener('mouseup', up);
-      localStorage.setItem('tcb.sidebar', String(w));
+      removeEventListener('mouseup', upFn);
+      localStorage.setItem('tcb.rail', String(w));
     };
     addEventListener('mousemove', move);
-    addEventListener('mouseup', up);
+    addEventListener('mouseup', upFn);
   };
 
-  const create = async (e: Event) => {
-    e.preventDefault();
-    setCreateErr('');
-    try {
-      const d = await api<Detail>('POST', '/api/items', { line });
-      setLine('');
-      go(`/${d.id}`);
-    } catch (err) {
-      setCreateErr((err as Error).message);
+  const cmds = useMemo<Cmd[]>(() => {
+    const out: Cmd[] = [
+      { id: 'home', group: 'Go to', title: 'Today', hint: 'what needs you, what is moving', run: () => go('/') },
+      { id: 'next', group: 'Go to', title: 'Next item that needs you', hint: 'Ctrl Shift Y', run: nextNeed },
+      { id: 'new', group: 'Do', title: 'New item', hint: 'N', run: () => setDialog('new') },
+      { id: 'theme', group: 'Do', title: `Switch to the ${theme === 'light' ? 'dark' : 'light'} theme`, run: () => setTheme(theme === 'light' ? 'dark' : 'light') },
+      { id: 'notify', group: 'Do', title: 'Turn on desktop notifications', hint: typeof Notification !== 'undefined' ? Notification.permission : 'not available', run: () => void Notification?.requestPermission() },
+      { id: 'keys', group: 'Do', title: 'Show keyboard shortcuts', hint: '?', run: () => setDialog('help') },
+    ];
+    if (detail && !['done', 'dropped', 'cancelled'].includes(detail.status)) {
+      const op = (action: string, title: string) => out.push({ id: `op-${action}`, group: `This item (${detail.key ?? detail.id})`, title, run: () => dispatchEvent(new CustomEvent('tcb:op', { detail: action })) });
+      if (detail.status === 'blocked') op('resume', 'Try again');
+      op('rerun', 'Run a step again');
+      op('set_autonomy', 'Change how much it does alone');
+      op('note', 'Add a note');
+      op('cancel', 'Cancel this item');
     }
-  };
+    for (const s of state?.sections ?? [])
+      for (const r of s.items) out.push({ id: r.key, group: s.title, title: r.title, hint: `${r.ext_key ?? r.key} · ${r.stage_title ?? r.status}`, dot: sectionDot(r.section, r.status), run: () => go(`/${r.key}`) });
+    return out;
+  }, [state, detail, theme, nextNeed]);
 
-  const tabView = tabs.find((t) => t.id === tab) ?? detail?.sessions.find((t) => t.id === tab);
+  const canNotify = typeof Notification !== 'undefined' && Notification.permission === 'default';
   return (
-    <div class="app">
-      <div class="body">
-        <div class="sidebar" style={{ width: `${width}px` }}>
-          {state?.invalid && <div class="banner">Workflow invalid; still running the last valid version. Fix it, then tcb reload:{'\n'}{state.invalid.slice(0, 6).join('\n')}</div>}
-          {state?.stale && <div class="notice">{state.stale}</div>}
-          <div class="list">
-            <div class="flow-row">{state?.workflow ? `${state.workflow.name} · v${state.workflow.version}` : 'no workflow loaded'}</div>
-            {state?.sections.map((s) => {
-              const older = s.items.filter((r) => r.old).length;
-              return (
-                <div>
-                  <div class="section-title" onClick={() => setCollapsed({ ...collapsed, [s.id]: !collapsed[s.id] })}>
-                    <span>
-                      {collapsed[s.id] ? '▸' : '▾'} {s.title}
-                    </span>
-                    <span>{shown(s).length}</span>
-                  </div>
-                  {!collapsed[s.id] && shown(s).map((r) => <SidebarRow r={r} sel={route.item === r.key} now={now} onClick={() => go(`/${r.key}`)} />)}
-                  {!collapsed[s.id] && older > 0 && (
-                    <div class="show-older" onClick={() => setShowOlder(!showOlder)}>
-                      {showOlder ? 'hide older' : `show older (${older})`}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+    <div class="shell">
+      <aside class="rail" style={{ width: `${width}px` }}>
+        <div class="brand">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <path d="M8 3h8l2 6H6l2-6Z" fill="currentColor" opacity=".9" />
+            <rect x="10" y="9" width="4" height="12" rx="1" fill="currentColor" opacity=".55" />
+            <rect x="6" y="20" width="12" height="2" rx="1" fill="currentColor" opacity=".55" />
+          </svg>
+          <span class="brand-n">Towercab</span>
+          <span class="spacer" />
+          <button class="ghost icon" onClick={() => setDialog('help')} title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+            ?
+          </button>
+          <button class="ghost icon" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')} title="Switch between light and dark" aria-label="Switch theme">
+            {theme === 'light' ? '☾' : '☀'}
+          </button>
+        </div>
+        <button class="search" onClick={() => setDialog('palette')}>
+          <span>Search or run a command</span>
+          <Kbd k="Ctrl K" />
+        </button>
+        <a class={`nav ${!route.item ? 'sel' : ''}`} href="#/">
+          <span>Today</span>
+          <span class="spacer" />
+          {(state?.your_move ?? 0) > 0 && <span class="count you" title="Need you">{state?.your_move}</span>}
+          {(state?.running.length ?? 0) > 0 && <span class="count" title="In progress">{state?.running.length}</span>}
+        </a>
+        {state?.invalid && (
+          <div class="banner bad" role="alert">
+            <b>Your flow file has an error.</b> The last good version keeps running. Fix it, then run <code>tcb reload</code>.
+            <pre>{state.invalid.slice(0, 4).join('\n')}</pre>
           </div>
-          {createErr && <div class="error">{createErr}</div>}
-          <form class="create" onSubmit={create}>
-            <input value={line} onInput={(e) => setLine((e.target as HTMLInputElement).value)} placeholder="+ new item: a2 PBE-65 orders paging" />
-          </form>
+        )}
+        {state?.stale && <div class="banner">{state.stale}</div>}
+        {!up && <div class="banner bad" role="alert">Lost the connection to tcb. Trying again… If it stays, run <code>tcb start</code>.</div>}
+        <div class="rail-filter">
+          <input value={filter} placeholder="Filter items" aria-label="Filter items" onInput={(e) => setFilter((e.target as HTMLInputElement).value)} />
         </div>
-        <div class="resizer" onMouseDown={startResize} />
-        <div class="main">
-          {detail ? (
-            <>
-              <Header d={detail} refresh={() => void load()} levels={state?.workflow?.levels ?? []} notes={state?.workflow?.level_notes ?? {}} />
-              <AttentionBox d={detail} openSession={openSession} />
-              <div class="tabs">
-                <div class={`tab ${tab === 'outputs' ? 'sel' : ''}`} onClick={() => go(`/${detail.id}/outputs`)}>
-                  Outputs
-                </div>
-                {tabs.map((t) => (
-                  <div class={`tab ${tab === t.id ? 'sel' : ''}`} onClick={() => go(`/${detail.id}/${t.id}`)} title={`${t.role} · ${t.id}`}>
-                    <G s={t.glyph} />
-                    {t.name}
-                    {t.role === 'check' || t.role === 'wait' || t.role === 'script' ? <span class="n">{t.role}</span> : null}
-                  </div>
-                ))}
-              </div>
-              {tab === 'outputs' ? (
-                <Outputs d={detail} openSession={openSession} now={now} />
-              ) : tabView && (tabView.role === 'step' || tabView.role === 'helper') && !route.terminal && tabView.id !== coordTab?.id ? (
-                <AgentView d={detail} s={tabView} now={now} openSession={openSession} openTerminal={() => go(`/${detail.id}/${tabView.id}/terminal`)} />
-              ) : (
-                <Term key={tab} session={tab} view={tabView} back={route.terminal ? () => go(`/${detail.id}/${tab}`) : undefined} />
-              )}
-            </>
+        <div class="queue">
+          {state?.sections.map((s) => {
+            const older = s.items.filter((r) => r.old).length;
+            const list = shown(s);
+            const closed = collapsed[s.id] && !filter;
+            if (filter && !list.length) return null;
+            return (
+              <section>
+                <button class="queue-h" onClick={() => setCollapsed({ ...collapsed, [s.id]: !collapsed[s.id] })} aria-expanded={!closed}>
+                  <span class="caret">{closed ? '▸' : '▾'}</span>
+                  <span>{s.title}</span>
+                  <span class={`count ${s.id === 'your_move' && list.length ? 'you' : ''}`}>{list.length}</span>
+                </button>
+                {!closed && list.length === 0 && <div class="queue-empty">{s.id === 'your_move' ? 'Nothing waits for you' : 'None'}</div>}
+                {!closed && list.map((r) => <RailRow r={r} sel={route.item === r.key} now={now} unread={r.section !== 'done' && route.item !== r.key && r.updated_at > (seen[r.key] ?? r.created_at)} />)}
+                {!closed && !filter && older > 0 && (
+                  <button class="link older" onClick={() => setShowOlder(!showOlder)}>
+                    {showOlder ? 'Hide older' : `Show ${older} older`}
+                  </button>
+                )}
+              </section>
+            );
+          })}
+        </div>
+        {canNotify && (
+          <button class="link notify" onClick={() => void Notification.requestPermission().then(() => setNow(Date.now()))}>
+            Notify me when something needs me
+          </button>
+        )}
+        <button class="primary new" onClick={() => setDialog('new')}>
+          New item <Kbd k="N" />
+        </button>
+      </aside>
+      <div class="resizer" onMouseDown={startResize} />
+      <main>
+        {route.item ? (
+          detail ? (
+            <ItemView d={detail} state={state} tab={route.tab ?? 'overview'} session={route.session} now={now} since={since.current.ts} reload={() => void load()} />
           ) : (
-            <div class="empty">
-              <div>
-                <div class="big">{state?.your_move ? `${state.your_move} item${state.your_move > 1 ? 's' : ''} need you.` : 'Nothing needs you.'}</div>
-                <div>
-                  {state?.counts.working ?? 0} agent{state?.counts.working === 1 ? '' : 's'} working. Press Ctrl+Shift+Y for the next item waiting on you.
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-      <div class="footer">
-        <span>
-          <kbd>Ctrl+Shift+Y</kbd> next waiting on you
-        </span>
-        <span>
-          <kbd>Ctrl+Shift+↑↓</kbd> rows
-        </span>
-        <span>
-          <kbd>Ctrl+Shift+O</kbd> outputs
-        </span>
-        <span>
-          <kbd>Ctrl+Shift+0</kbd> coordinator · <kbd>1–9</kbd> sessions
-        </span>
-      </div>
+            <div class="page">{missing ? <div class="empty"><div class="empty-t">Can't open {route.item}</div><div class="empty-s">{missing}</div><a class="btn" href="#/">Back to Today</a></div> : <div class="muted">Loading…</div>}</div>
+          )
+        ) : state ? (
+          <Home state={state} now={now} reload={() => void load()} seenAt={since.current.ts} />
+        ) : (
+          <div class="page"><div class="muted">{up ? 'Loading…' : 'Waiting for tcb…'}</div></div>
+        )}
+      </main>
+      {dialog === 'new' && state && <NewItem state={state} onClose={() => setDialog(null)} />}
+      {dialog === 'palette' && <Palette cmds={cmds} onClose={() => setDialog(null)} />}
+      {dialog === 'help' && <Help onClose={() => setDialog(null)} />}
+      <Toasts />
     </div>
   );
 }

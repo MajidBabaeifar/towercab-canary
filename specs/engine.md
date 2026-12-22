@@ -15,7 +15,7 @@ restart loses nothing.
 A new item pins the workflow, picks its route, gets a workspace and enters its first stage.
 
 - An item is `WI-<n>`; statuses active, blocked, done, dropped, cancelled. It pins the latest valid
-  workflow version, picks its route (WF-8), starts its coordinator and enters the first stage, or
+  workflow version, picks its route (WF-8), starts its coordinator when the flow says `start: always` (AGT-9) and enters the first stage, or
   the interview first (ENG-16). Its workspace is made at once for a local folder, and before the
   first stage runs when the repository must be cloned or fetched (REPO-3) or comes from the
   interview. A second open item for the same source ref is refused.
@@ -130,10 +130,10 @@ State lives in SQLite, and a restart picks up where it left off without repeatin
 
 Every item sits in exactly one section that says who has to act.
 
-- 🫵 Your move: blocked, approval or person step open, agent asks, agent waits for permission or
+- Needs you (`your_move`): blocked, approval or person step open, agent asks, agent waits for permission or
   seems idle, held finished agent, coordinator down, proposal waiting, talk required.
-  🤖 Agent working: agent, gate check, system wait or coordinator working.
-  💤 Waiting: a person-side poll, or queued. ✅ Done: done, dropped or cancelled.
+  Working (`agent_working`): agent, gate check, system wait or coordinator working.
+  Waiting: a person-side poll, or queued. Done: done, dropped or cancelled.
   Each row has a short reason that does not repeat the stage: `waits for your approval (G1)`,
   `Build asks: which VAT table?`, `verify hit its visit cap`, `make running`, `coordinator waits for
   a permission: run git status --short | head; ls… (shell operators)` (ENG-22),
@@ -245,7 +245,7 @@ step is never stopped because the person was slow.
 
 An agent never stops to ask before a command that only reads, records its work or runs the
 project's checks, and the flow can add the commands its agents run all the time. When an agent does
-need the person, it says so once, through the coordinator, and keeps working on whatever does not
+need the person, it says so once, with `tcb_ask`, and keeps working on whatever does not
 depend on the answer.
 
 - Claude actors get `SAFE_COMMANDS` (`src/adapters.ts`) in their allow list: read-only git (`status`,
@@ -265,12 +265,12 @@ depend on the answer.
 - When a command mode (ENG-18) refuses a command, its message tells a step agent to ask the owner
   once with `tcb_ask`, keep working on what does not depend on it, and run the command again when
   the answer says it is allowed; it tells the coordinator to ask the owner in its terminal and then
-  use `allow_command`. Every step agent's prompt also says the owner reads only the coordinator and
-  how to ask.
+  use `allow_command`. Every step agent's prompt also says the owner does not watch its terminal and
+  how to ask: once, with the context, the options as a numbered list and a recommendation.
 - Verified by: `adapters: claude argv carries permission mode and mcp config`,
   `commands: harmless commands never need the person`,
   `commands: a command that writes or runs something else is not harmless`,
-  `security: a refused command tells the agent to ask once through the coordinator`
+  `security: a refused command tells the agent to ask the owner once`
 
 ### ENG-21 · Sources check by themselves
 

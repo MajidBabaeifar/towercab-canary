@@ -151,11 +151,12 @@ After a stage, its outcome picks where the item goes.
 
 ### WF-13 · Coordinator and naming
 
-The file configures the per-item coordinator and how items are named.
+The file configures each item's coordinator and how items are named.
 
 - `coordinator`: `actor`, `prompt`, `inform` (subset of gate_opened, blocked, step_failed, verdict,
   child_question, talk_required, done), `debounce`, `relay_timeout`, `hibernate_after`,
-  `final_grace`, `own_initiative`, `max_own_actions_per_hour`, `edits: never|while_no_writer`.
+  `final_grace`, `own_initiative`, `max_own_actions_per_hour`, `edits: never|while_no_writer`,
+  `start: on_demand|always` (AGT-9; default `on_demand`).
 - `naming`: `key.field`, `type` (labels regex, field map, default), `hint` (field,
   `refine: coordinator|none`). Names look like `<hint> - <type>(<KEY>)`.
 - Verified by: `naming: hint, type and key make the name`

@@ -1116,7 +1116,7 @@ export class Engine extends EventEmitter {
         `. ${reachNote(step.actor ? wf.actors[step.actor] : undefined)}`,
       ...(this.global().coordinator && stage.id !== INTERVIEW_STAGE
         ? [
-            'The owner reads only the coordinator, not this terminal. If you need the owner (a decision, or a command tcb refuses), ask once with tcb_ask, then keep working on whatever does not depend on the answer; the answer is typed in here.',
+            'The owner does not watch this terminal. If you need the owner (a decision, or a command tcb refuses), ask once with tcb_ask: one message with the context, the options as a numbered list and the one you recommend. Then keep working on whatever does not depend on the answer; the answer is typed in here.',
           ]
         : []),
     ].join('\n');

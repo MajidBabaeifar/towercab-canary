@@ -5,105 +5,126 @@ Prefix: UI
 
 ## Purpose
 
-One screen shows every item, who has to act, and a live terminal of the chosen session. It opens in
-the tcb desktop app or in a browser.
+One person runs many agents from this page. It answers three questions without making them read
+terminals: what needs me, what is moving, and what happened while I was away. Everything an item
+needs from the person can be answered where it is shown. It opens in the desktop app or a browser.
 
 ## Requirements
 
 ### UI-1 · Layout
 
-The page is a resizable sidebar on the left and, on the right, a one-line header over a terminal.
+The page is a rail of items on the left and, on the right, either the home page or one item.
 
-- Verified by: `manual: open serve URL; drag the sidebar edge`
+- The rail can be resized by dragging its edge; the width is remembered in the browser.
+- With no item chosen the right side is the home page (UI-18).
+- Verified by: `manual: open serve URL; drag the rail edge`
 
-### UI-2 · Sidebar
+### UI-2 · The rail
 
-The sidebar lists items by section, and each row says where the item is and why.
+The rail lists every item under who has to act, and each row says where the item is and why.
 
-- Four sections with counts; Done collapsed. Your move and the working sections are sorted oldest
-  first (time in the current stage), Done newest first. Done leaves out items cancelled or dropped
-  more than a day ago until you click `show older` (CLI-13).
-- A row has two lines and a thin progress strip: (1) state glyph, the item's key in mono, its
-  title, time in the stage; (2) the stage title, `n/max` when the stage was entered more than once,
-  then the reason. The stage is never part of the name.
-- A red banner when the workflow file is invalid (the last valid version keeps running).
+- Top to bottom: the name, a search button (UI-22), a link to the home page with the counts of
+  items that need you and items in progress, a filter field, the sections, and New item.
+- Four sections with counts: Needs you, Working, Waiting, Done (collapsed). Needs you and the
+  working sections are sorted oldest first (time in the section), Done newest first. Done leaves
+  out items cancelled or dropped more than a day ago until you click `Show n older` (CLI-13).
+- A row: a state dot (UI-9), the title, a dot when it changed since you last opened it (UI-21),
+  the time in its section; under it the item's key, the stage title (with `×n` when the stage was
+  entered more than once) and the reason; then a thin strip with one segment per stage.
+- The filter field narrows the rows by title, key, repository or stage.
+- A red notice when the flow file is invalid (the last valid version keeps running), an amber one
+  when the running server is older than its code (CLI-7), a red one when the page lost the server.
 - Verified by: `api: state lists sections and invalid banner`
 
-### UI-3 · Creating from the sidebar
+### UI-3 · Creating an item
 
-A field at the bottom creates an item from one line.
+New item opens a small form: what you want, and optionally the repository and autonomy level.
 
-- `[<level>] [<KEY>] <title>`, for example `a2 PBE-65 orders paging`.
+- Opened by the button, the `N` key or the palette. Fields: the request (one line is enough),
+  the manual source when the flow has more than one, a repository from the flow's `repos`, and
+  an autonomy level with its description. Ctrl+Enter creates it and opens the item.
+- `tcb create --line "[<level>] [<KEY>] <title>"` still creates one from a single line.
 - Verified by: `cli: create line parses level, key and title`
 
-### UI-4 · Header
+### UI-4 · The item's header
 
-The header says what the item is; when it is your move, the box under it (UI-11) says what needs
-you.
+The header says what the item is and where it stands.
 
-- Header: key, title, route title, stage title (with visit count), autonomy chip, the command mode
-  chip (ENG-18), and a `⋯` menu for operator actions (resume, go to stage, rerun a step, set
-  autonomy, escalate, note, cancel).
-- Choices keep labels that say where they lead (`Rework → Build`, `Write plan`, `Start over`); the
-  coordinator reads them with `tcb_item` and uses them when it asks you.
+- A link back to Today and the key; the title; then one line: a state label (Needs you, Working,
+  Waiting or how it ended), the stage title with the visit count, the reason when nothing is asked
+  of you, the repository, the autonomy level (its description on hover), the command mode
+  (ENG-18), and the links its steps reported (UI-19).
+- Under it, the stages of the item's route in order, each done, current or still to come; a small
+  amber dot marks a stage where you decide.
+- An Actions menu with: Try again (when blocked), Run a step again, Move to another stage, Change
+  how much it does alone, Use the latest flow, Add a note, Cancel this item. Each opens a small
+  form with the choices to pick from and an optional reason; none uses a browser prompt.
 - Verified by: `explain: a decision says why the item is there and where each choice leads`
 
-### UI-5 · Session tabs and the terminal
+### UI-5 · Agents and their terminals
 
-Each agent of the item has a tab; the coordinator's shows its real terminal, which you type into.
+The Agents view lists the item's agents; choosing one shows its real terminal.
 
-- Tabs: Outputs, the coordinator, then the latest session of each step agent and helper, each with
-  its state glyph. A step agent's or helper's tab opens on its outputs (UI-14). Scripts, checks and
-  polls open from Outputs (or a deep link) as read-only replays. When a decision is open the item
-  opens on Outputs, otherwise on the coordinator.
-- The terminal fills the pane. A thin line above it names the session, adapter and permission mode.
-- tcb never prints its own text into the terminal: an asleep, crashed or ended session shows an
-  overlay bar (with Wake or Restart). Typing wakes a hibernated agent.
+- The list shows the latest session of each agent, running ones first, with its state dot, role
+  and how long it has run or when it ended. It opens on the agent that waits for you, else a
+  running one.
+- The terminal fills the rest. A line above it names the agent, what it may do, and whether you
+  can type. An asleep or crashed session has a Wake or Restart button there; tcb never prints its
+  own text into the terminal. Typing wakes a hibernated agent.
 - A terminal open in several places at once (the app and `tcb attach`, say) takes the smallest
   columns and rows among them, so it reads well in each; when one closes, it grows back.
-- Verified by: `manual: type in a coordinator terminal`, `manual: wake an asleep coordinator`,
+- When the flow has a coordinator and the item has not started one, the list offers to start it
+  (AGT-9).
+- Verified by: `manual: type in an agent's terminal`, `manual: wake an asleep coordinator`,
   `server: a terminal open twice fits the smaller viewer`
 
 ### UI-6 · Shortcuts
 
-Keyboard shortcuts move between items and sessions.
+Keyboard shortcuts move between items and views, also while a terminal has the focus.
 
-- Ctrl+Shift+Y next Your move; Ctrl+Shift+Up/Down previous/next row;
-  Ctrl+Shift+O outputs; Ctrl+Shift+0 coordinator; Ctrl+Shift+1..9 agent tabs. A footer lists them.
+- Ctrl+K search and commands (UI-22); Ctrl+Shift+Y next item that needs you; Ctrl+Shift+Up/Down
+  previous or next row; Ctrl+Shift+H Today; Alt+1..4 Overview, Changes, Agents, History;
+  Ctrl+Enter sends a reply. When not typing: `N` new item, `?` lists the shortcuts.
 - Verified by: `manual: shortcuts`
 
 ### UI-7 · Deep links and title
 
-Links open a session directly, and the tab title counts items waiting on you.
+Links open an item's view directly, and the tab title counts items waiting on you.
 
-- `#/<item>`, `#/<item>/outputs`, `#/<item>/<session>`, `#/<item>/<session>/terminal` (an agent's
-  live terminal, UI-14). Title `(n) tcb`.
+- `#/` (Today), `#/<item>`, `#/<item>/overview|changes|agents|history`,
+  `#/<item>/agents/<session>`. Older links (`#/<item>/outputs`, `#/<item>/<session>`) still open
+  the matching view. Title `(n) Towercab`.
 - Verified by: `manual: deep link and title`
 
-### UI-8 · Outputs
+### UI-8 · Overview
 
-What the item's agents and scripts produced is readable without opening a terminal.
+The Overview is the item's digest: what it needs, what is new, what was asked, and what each
+step produced, readable without a terminal.
 
-- The Outputs tab shows the workspace changes (`git diff --stat` against the base branch, with the
-  full diff on demand) and the step runs grouped by stage entry, newest first; the two latest
-  entries are open, older ones collapse to one line.
-- Each run is a card: step, stage, actor, try, when (UI-15), a status pill (done, failed, or its
-  outcome), what it meant for the item (UI-15), a verdict as a PASS/FAIL pill with its notes, a
-  report's summary with its other fields as a table, a raw JSON toggle, and open terminal.
-- Under the runs, the item's questions and answers (UI-13).
-- Verified by: `manual: read a verdict and a report on Outputs`
+- In order: the card for what needs you (UI-11); what happened since you last looked (UI-21);
+  the brief (the item's description and what done means, when it has them); the conversation
+  (UI-17); the results.
+- Results are the step runs grouped by stage entry, newest first; the two latest entries are
+  open, older ones fold to one line. A run shows a status (running, done, failed, or its
+  outcome), the step, the actor, the try, when it ran and for how long, a verdict as a pass or
+  fail badge with its notes, a report's summary as formatted text with its other fields under
+  it, its error, and a link to its terminal.
+- Text agents write is shown formatted (paragraphs, lists, bold, code, links) and long text is
+  folded until asked for. It is built as elements, never as HTML, so nothing in it can run.
+- Verified by: `manual: read a verdict and a report on the Overview`
 
-### UI-9 · State glyphs
+### UI-9 · State dots
 
-One glyph vocabulary for items and sessions shows who has to act.
+One set of dots for items and sessions shows who has to act.
 
-- ● needs you (amber), ◐ working (blue, pulsing), ○ waiting or idle, ✓ done, ☾ asleep, ✕ crashed.
-  A session needs you when its terminal shows one of its adapter's prompt patterns (AGT-2).
+- Amber: needs you. Indigo, pulsing: working. Hollow: waiting or quiet. Green: done. Dashed:
+  asleep. Red: stopped unexpectedly. A session needs you when its terminal shows one of its
+  adapter's prompt patterns (AGT-2). The pulse stops when the system asks for reduced motion.
 - Verified by: `sessions: a waiting Claude prompt is detected even without spaces`
 
 ### UI-10 · Desktop app
 
-`tcb app` opens the UI in its own window, where every key reaches the terminal.
+`tcb app` opens the page in its own window, where every key reaches the terminal.
 
 - An Electron window (`desktop/main.mjs`; `electron` is an optional dependency) around the same
   page. It starts the server first when none runs (as `tcb start`). It has no menu, so keys such as
@@ -111,79 +132,158 @@ One glyph vocabulary for items and sessions shows who has to act.
 - It only shows tcb's own local address; any other link opens in the system browser. No Node in the
   page (context isolation, no node integration).
 - When an item newly needs you, the app shows a system notification (the browser page does too,
-  once notifications are allowed).
+  once notifications are allowed; the rail offers to turn them on).
 - Verified by: `desktop: the window keeps to tcb's own address`, `manual: tcb app opens and a terminal gets Ctrl+W`
 
-### UI-11 · The box only says what's wrong
+### UI-11 · The card that says what needs you
 
-When an item needs you, a box at the top says what needs you and which agent it concerns, and
-links to the coordinator; it has nothing to answer with.
+When an item needs you, one card says what is asked, by whom and why, and takes the answer.
 
-- The server computes the box as `attention: {what, who, why, session}` in the item view
-  (`attentionOf`), in this order: `Blocked` with the reason; an agent or the coordinator stopped at
-  a prompt in its terminal (UI-9); `<stage title>: approve?`; `<stage title>: where next?`; a
-  proposal (who proposed it); a finished agent to release; an agent's question that reached you
-  (AGT-5); the coordinator's own question; otherwise the section's reason. `who` names the agent:
-  the step whose result brought the item here, the asking or waiting agent, or the coordinator.
-  `why` is the context: the prompt, or the stage it came from, its outcome and what that step said.
-- The page shows `what`, `concerns <who>`, `why` and one link, "Answer in the coordinator →", which
-  opens the coordinator's tab. When an agent waits at a prompt the box also links to watch its
-  terminal. It has no buttons for choices and no text field. Operator actions stay in the
-  header's `⋯` menu.
-- You answer by telling the coordinator, which settles the decision with `tcb_decide` or passes the
-  answer on with `tcb_message` (AGT-7).
+- The server computes it as `attention` in the item view (`attentionOf`): `kind`, `what` (a
+  headline), `who`, `why` (the text behind it), `session` (the agent involved), `decision`,
+  `choices` (id, label, which one is the usual yes), `comment_for` (choices that need a note) and
+  `reply` (a written answer is taken). The kinds, in this order: `blocked`; `prompt` (an agent
+  stopped at a permission prompt in its terminal, UI-9); `approval`; `person` (where next);
+  `proposal`; `held`; `question` (an agent asks); `ask` (the coordinator asks); `interview`;
+  `talk` (a step that must talk with you first); `idle` (an agent gone quiet); `other`.
+- The same card is shown on the home page and at the top of the item's Overview.
 - Verified by: `coordinator: a relayed answer closes the question, is recorded and clears the box`,
   `explain: an output says what it meant for the item`
 
-### UI-12 · The box goes away once you have answered
+### UI-12 · The card goes away once you have answered
 
-As soon as you answer through the coordinator and it passes the answer on, the box goes away.
+As soon as your answer is taken, the card goes away and a short confirmation says what happened.
 
-- The box shows only what is still open. An agent's question closes when the coordinator sends
-  that agent a `tcb_message`; an approval, person step, proposal or held agent closes when the
-  coordinator calls `tcb_decide` with your words; the coordinator's own question (`item.ask`)
-  clears when you send a line in the coordinator's terminal; a prompt in an agent's terminal
-  clears when it leaves the screen. The page reloads on every change.
+- The card shows only what is still open. The page reloads on every change; a confirmation
+  (`Approve: <title>`, `Reply sent to <agent>`) appears for a few seconds.
 - Verified by: `coordinator: a relayed answer closes the question, is recorded and clears the box`,
-  `coordinator: tcb_decide settles an approval with the owner's words`
+  `coordinator: on demand, an item starts without one and its question reaches the person at once`
 
 ### UI-13 · You talk only to the coordinator
 
-The coordinator's terminal is the only one you type into; it passes your answers on to the other
-agents and records them in the item's history.
-
-- On an item with a coordinator, the page attaches every other session watch-only: the server
-  ignores its keystrokes. `tcb attach` from a shell still reaches any session (it sends
-  `direct: true`), and without a coordinator every agent takes input as before.
-- What the coordinator passes on with `tcb_message` (or settles with `tcb_decide`) is stored as a
-  `relayed` event `{from, to, text}`. The item view lists questions and relayed messages as
-  `messages`, shown on Outputs and on each agent's tab. A coordinator's message to a step agent
-  also counts as the owner talking to it for `talk: required`.
-- Verified by: `server: the page cannot type into a step agent`,
-  `coordinator: a relayed answer closes the question, is recorded and clears the box`
+Removed: replaced by UI-16 and UI-17. Answers go straight to the agent that asked and are kept in
+the item's history, so they no longer pass through a coordinator.
 
 ### UI-14 · Other agents show their outputs first
 
-An agent's tab opens on what it produced, in readable form; its live terminal is one small link
-away, with a note that what you type there would not reach the coordinator.
+Removed: an agent's results are on the Overview (UI-8) and its terminal in Agents (UI-5).
 
-- A step agent's or helper's tab shows its name, state, actor, permission and command mode; its
-  latest question with the answer passed on; its runs as Outputs cards (UI-8), newest first; and
-  its questions and answers.
-- An "open terminal" link opens `#/<item>/<session>/terminal`: the live terminal, watch only, under
-  a note that you cannot type to the agent here because the coordinator would not see it, so you
-  answer through the coordinator. A "← outputs" link goes back.
-- Verified by: `manual: open a step agent's tab, read its outputs, open its terminal`
+### UI-15 · Results explain themselves
 
-### UI-15 · Outputs explain themselves
+Each result says which step produced it, when, and what it meant for the item.
 
-Each output says which step produced it, when, and what it meant for the item.
-
-- A run card's line reads `<stage title> (visit n) · <actor> · try n · finished 5m ago, took 12m`
-  (or `started … ago`). Under it, one sentence from the server (`runMeaning`): what the step did
-  (`It finished`, `It gave the verdict fail`, `It ended with question`, `It failed (…)`) and what
-  followed (`so the item went to Review`, `so tcb tried it again`, `Build ran again`, `the item was
-  done`, `Build is still open`, or a later operator move with its reason). A running step says
-  `Still running; <stage> goes on when it finishes.`
-- The Outputs tab starts with one line saying what it shows.
+- Under each run, one sentence from the server (`runMeaning`): what the step did (`It finished`,
+  `It gave the verdict fail`, `It ended with question`, `It failed (…)`) and what followed (`so
+  the item went to Review`, `so tcb tried it again`, `Build ran again`, `the item was done`,
+  `Build is still open`, or a later operator move with its reason). A running step says `Still
+  running; <stage> goes on when it finishes.`
 - Verified by: `explain: an output says what it meant for the item`
+
+### UI-16 · Answer where you are asked
+
+Every decision and question can be answered on its card, without opening a terminal.
+
+- An approval, a where-next decision, a proposal or a held agent shows one button per choice,
+  labelled with where it leads (`Rework → Build`). A choice that needs a note opens a text field
+  first; any choice can carry one. The card also shows what you are deciding on: the last report,
+  the last verdict with its notes, the reported links and a link to the changes.
+- A question shows a reply field. When the question lists two to five options (`1. …`, `(a) …`),
+  each is offered as a button that puts it into the reply. The reply goes to the agent that asked
+  (`POST /api/items/<id>/answer`, also `tcb answer`), which closes the question.
+- An agent that has gone quiet offers `Tell it to carry on`; a blocked item offers `Try again`.
+- A permission prompt is never answered from the card: it links to the agent's terminal, where
+  only the person answers it.
+- Verified by: `coordinator: on demand, an item starts without one and its question reaches the person at once`,
+  `coordinator: tcb_decide settles an approval with the owner's words`
+
+### UI-17 · Talk to any agent, and it is kept
+
+You can write to any running agent of an item, and what you tell it is part of the item's history.
+
+- The Overview's conversation lists, oldest first, what agents asked, what was answered, the
+  notes you wrote with decisions, and what a coordinator passed on. Under it, a field sends a
+  message to a running agent (`POST /api/sessions/<id>/tell`); with several running, you pick one.
+- Every agent's terminal takes typing from the page. A line you send there, a reply or a message
+  is stored as a `relayed` event `{from: 'you', to, text}`; a message of several lines is pasted as
+  one, so the agent does not get the first line alone. For `talk: required` it counts as the
+  person talking to the agent.
+- Verified by: `server: the page types into any agent, and it is kept in the history`,
+  `coordinator: on demand, an item starts without one and its question reaches the person at once`
+
+### UI-18 · Home: Today
+
+The home page is what you read when you come back: what needs you, what is moving, what finished.
+
+- A one-line summary (`3 things need you · 2 items in progress · 4 finished since you last
+  looked`). Then Needs you: the card of every such item (UI-11), answerable in place. Then In
+  progress: each item with its stage, reason, the last thing an agent did and its stage strip.
+  Then Recently finished: up to eight, each with its last report and first link.
+- At the bottom: agents running out of the most allowed, steps waiting for a slot, when each
+  polled source was last checked (or why it failed), and the flow's name and version.
+- `GET /api/state` carries it: `inbox` (full item views), `running` and `finished` (briefs) and
+  `system`.
+- Verified by: `explain: the history reads as sentences, with links and the last summary`
+
+### UI-19 · An item at a glance
+
+Lists show the last thing an item reported and the links it produced.
+
+- `summary` is the `summary` of the item's latest passed report. `links` are the web addresses
+  found in its steps' outputs, newest first, each once, at most six, labelled `Pull request #n`
+  or `Merge request !n` when they are one, else by host.
+- Verified by: `explain: the history reads as sentences, with links and the last summary`
+
+### UI-20 · History
+
+The History view tells what happened to the item as sentences, newest first, grouped by day.
+
+- The server writes it (`activityOf`): who (`you`, an agent, or tcb), what, a tone (good, bad,
+  yours, a question) and the longer text behind it (a question, an answer, a failure), folded.
+  Bookkeeping events (repository syncs, polls) are left out. `tcb log` still shows every event.
+- Verified by: `explain: the history reads as sentences, with links and the last summary`
+
+### UI-21 · Since you last looked
+
+Opening an item shows what happened since you last opened it.
+
+- The browser remembers when you last looked at each item and at the home page. The Overview
+  lists up to six things others did since then, with a link to the rest; a row in the rail has a
+  dot while it has changes you have not seen.
+- Verified by: `manual: leave an item, let it move, open it again`
+
+### UI-22 · Search and commands
+
+Ctrl+K opens one field that jumps to any item or runs a command.
+
+- It lists Today, the next item that needs you, New item, the theme switch, notifications, the
+  shortcuts, the open item's actions, and every item with its key and stage. Typing narrows it;
+  arrows and Enter choose; Escape closes.
+- Verified by: `manual: Ctrl+K, type part of a title, Enter`
+
+### UI-23 · Changes
+
+The Changes view shows what the item changed, file by file.
+
+- The files that differ from the base branch, each with lines added and removed and its diff,
+  folded when there are more than twelve. An item whose workspace is gone points to its links.
+- Verified by: `manual: open Changes on an item with a workspace`
+
+### UI-24 · Light and dark
+
+The page has a dark and a light theme.
+
+- It follows the system until you switch it with the button in the rail or the palette; the
+  choice is remembered in the browser. Terminals stay dark in both.
+- Verified by: `manual: switch the theme`
+
+## Out of scope
+
+- Several people on one tcb, sign-in, roles: one person runs it on their own machine (SAF-1).
+- Cost and token counts: tcb starts agent CLIs and does not see their billing.
+
+## Decisions
+
+- 2026-12-22: the page was rebuilt around answering in place. Before, every answer went through
+  a per-item coordinator's terminal, which cost a running agent per item, added a slow hop that
+  could lose or reword the answer, and made the person read terminals. Now buttons and reply
+  fields act directly and the coordinator is on call (AGT-9).

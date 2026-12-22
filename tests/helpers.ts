@@ -46,7 +46,7 @@ sources:
 defaults:
   session: { context: fresh }
   workspace: none
-${opts.coordinator === false ? '' : `coordinator: { actor: agent, prompt: prompts/p.md, debounce: PT0.1S, hibernate_after: PT1H }`}
+${opts.coordinator === false ? '' : `coordinator: { actor: agent, prompt: prompts/p.md, debounce: PT0.1S, hibernate_after: PT1H, start: always }`}
 ${body}`;
 }
 
