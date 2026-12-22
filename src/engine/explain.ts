@@ -96,6 +96,17 @@ export interface Attention {
   comment_for: string[];
   /** a written reply is taken (and sent to `session`, or settles `decision`) */
   reply: boolean;
+  /** ENG-16: the fields of the interview form */
+  fields: InterviewField[];
+}
+
+/** ENG-16: one thing the interview needs, with the choices when there are only so many. */
+export interface InterviewField {
+  id: string;
+  what: string;
+  options: { id: string; label: string }[];
+  /** other values than the options are fine (a repository not in the list) */
+  free: boolean;
 }
 
 export interface AttentionInput {
@@ -108,6 +119,8 @@ export interface AttentionInput {
   context: EntryContext;
   open: { id: number; kind: string; ref: string; prompt: string | null; relayed: boolean; by: string | null; choices: string[]; labels: Record<string, string>; comment: unknown; from_session?: string | null }[];
   sessions: { id: string; role: string; name: string; glyph: string }[];
+  /** ENG-16: what the interview still needs, when the item is in it */
+  interview?: InterviewField[];
   /** the steps running now, with their sessions */
   running: { step: string; session: string | null; talk: boolean }[];
 }
@@ -119,7 +132,7 @@ export function attentionOf(a: AttentionInput): Attention | null {
   const c = a.context;
   const cameFrom = c.fromTitle ? `${c.fromTitle} ended with ${c.outcome}${c.text ? `:\n\n${c.text}` : '.'}` : c.reason || null;
   const about = c.step ?? a.running[0]?.step ?? 'the item';
-  const base = { session: null, decision: null, choices: [], comment_for: [], reply: false } satisfies Partial<Attention>;
+  const base = { session: null, decision: null, choices: [], comment_for: [], reply: false, fields: [] } satisfies Partial<Attention>;
   const buttons = (o: AttentionInput['open'][number]) => {
     const need = (o.comment as { required_if?: string[] } | null)?.required_if ?? [];
     return {
@@ -147,7 +160,8 @@ export function attentionOf(a: AttentionInput): Attention | null {
   if (question) return { ...base, kind: 'question', what: `A question from ${question.ref}`, who: question.ref, why: question.prompt, session: question.from_session ?? null, decision: question.id, reply: true };
   if (a.ask) return { ...base, kind: 'ask', what: 'The coordinator has a question', who: 'the coordinator', why: a.ask, session: a.sessions.find((s) => s.role === 'coordinator')?.id ?? null, reply: true };
   const coord = a.sessions.find((s) => s.role === 'coordinator');
-  if (a.reason.includes('interviews you')) return { ...base, kind: 'interview', what: 'A few questions before work starts', who: 'the coordinator', why: 'The coordinator asks what is still missing, one question at a time. Answer in its terminal.', session: coord?.id ?? null };
+  if (a.interview?.length)
+    return { ...base, kind: 'interview', what: 'A few details before work starts', who: 'the flow', why: null, session: coord?.id ?? null, fields: a.interview };
   const talk = a.running.find((r) => r.talk);
   if (talk && a.reason.startsWith('talk to')) return { ...base, kind: 'talk', what: `${talk.step} wants to talk it through with you`, who: talk.step, why: 'It does not finish until you have talked to it. Reply here, or open its terminal.', session: talk.session, reply: true };
   if (a.reason.endsWith('seems idle')) {

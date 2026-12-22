@@ -171,15 +171,18 @@ gaps by answering questions instead of editing the ticket.
   `item.fields`. A need is missing when the item has no value or an empty one.
 - When a new item's route has a stage needing a missing field, or the person picks the command
   mode (ENG-18), the item enters the stage `@interview` (shown as Interview) before the first
-  stage. With a coordinator, the coordinator leads it in its own terminal: tcb tells it what is
-  missing, `tcb_context` gives it the brief (the ticket, every stage on the route with what it
-  needs, the missing fields), and it asks the person and submits the output `fields` with
-  `tcb_submit`. Without a coordinator, its one agent step runs the interview actor (WF-17), always
+  stage. The item's card shows the missing fields as a form: a text field each, the flow's `repos`
+  as suggestions for `repo`, the command modes as choices. Start the work sends them (`POST
+  /api/items/<id>/interview {fields}`, also `tcb interview <item> field=value ...`).
+- A coordinator can ask instead: started from the card (AGT-9), or always with `start: always`.
+  tcb tells it what is missing, `tcb_context` gives it the brief (the ticket, every stage on the
+  route with what it needs, the missing fields), and it asks the person and submits the output
+  `fields` with `tcb_submit`. Without a coordinator in the flow, its one agent step runs the interview actor (WF-17), always
   read-only, in the tcb home, and asks in its own terminal.
 - tcb sets the values on the item, makes its workspace and enters the route's first stage. A field
   still missing runs the interview again; at `interview.max_visits` the item is blocked naming the
   missing fields. An item missing nothing skips the interview.
-- Verified by: `engine: a ticket missing a need is interviewed first`,
+- Verified by: `engine: the interview is a form the person fills in`, `engine: a ticket missing a need is interviewed first`,
   `engine: a complete ticket skips the interview`
 
 ### ENG-17 · Remembered answers

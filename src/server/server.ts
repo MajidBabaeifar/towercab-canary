@@ -7,10 +7,10 @@ import type { AddressInfo } from 'node:net';
 import { extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { formatDiagnostic } from '../config/load.ts';
 import type { Engine } from '../engine/engine.ts';
 import { ENTER_AFTER_MS } from '../sessions.ts';
-import { activityOf, notable, stageTitle } from '../engine/explain.ts';
+import { formatDiagnostic, INTERVIEW_STAGE } from '../config/load.ts';
+import { activityOf, informText, notable, stageTitle } from '../engine/explain.ts';
 
 /** SAF-1: the token of the last start, so open windows keep working after a restart. */
 function keptToken(runDir: string): string | null {
@@ -201,10 +201,18 @@ export class WfServer {
       if (c === 'decide' && method === 'POST') return this.decide(item, body);
       // UI-16: a written answer goes straight to the agent that asked
       if (c === 'answer' && method === 'POST') return { ok: true, ...this.hub.answer(item, String(body.text ?? ''), body.decision === undefined ? undefined : Number(body.decision)) };
+      // ENG-16: the interview's form
+      if (c === 'interview' && method === 'POST') {
+        const r = e.answerInterview(item, (body.fields as Record<string, unknown>) ?? {});
+        if (!r.ok) throw new OpError(409, r.message);
+        return r;
+      }
       // AGT-9: the coordinator starts when the person asks for it
       if (c === 'coordinator' && method === 'POST') {
         if (!e.global().coordinator) throw new OpError(409, 'this flow has no coordinator');
         await this.hub.startCoordinator(id, !!e.store.session(this.hub.coordId(id)));
+        // started during the interview, it is told what to ask
+        if (item.stage === INTERVIEW_STAGE) this.hub.queue(this.hub.coordId(id), informText(e, item, 'interview_waiting', { missing: Object.keys(e.interviewMissing(item)) }), true, id);
         return { ok: true, session: this.hub.coordId(id) };
       }
       if (c === 'log' && method === 'GET') return e.store.events(id, Number(q.get('after') ?? 0));

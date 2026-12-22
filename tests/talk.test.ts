@@ -389,3 +389,30 @@ test('usage: a Claude conversation file is summed, each model message once', () 
   assert.deepEqual(usageOfFile(file), { output: 120, input: 204, cached: 2000, turns: 2, model: 'claude-x' });
   assert.equal(usageOfFile(join(dir, 'missing.jsonl')), null);
 });
+
+test('engine: the interview is a form the person fills in', async () => {
+  const b = await boot(tmpHome(ON_DEMAND(`${MODES}actors:\n  agent: { adapter: mock }\n  hold: { run: "sleep 30" }\nstages:\n  - id: build\n    title: Build\n    needs: { acceptance: what done looks like }\n    steps: [{ id: x, actor: hold }]\n`)));
+  try {
+    const it = b.e.create({ title: 'form' });
+    assert.equal(it.stage, '@interview');
+    const box = await until(() => {
+      const a = b.hub.describe(b.e.mustItem(it.id)).attention;
+      return a?.kind === 'interview' && a.fields.length ? a : undefined;
+    }, 5000, 'the interview card');
+    assert.equal(b.store.session(b.hub.coordId(it.id)), undefined, 'no coordinator is needed to ask');
+    assert.deepEqual(box.fields.map((f) => [f.id, f.options.map((o) => o.id)]), [['acceptance', []], ['commands', ['approve', 'read_only', 'workspace']]]);
+    const post = (fields: Record<string, string>) => fetch(`http://127.0.0.1:${b.srv.port}/api/items/${it.id}/interview`, { method: 'POST', headers: { authorization: `Bearer ${b.srv.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ fields }) });
+    const bad = await post({ acceptance: 'orders export as CSV', commands: 'nope' });
+    assert.equal(bad.status, 409);
+    assert.match(((await bad.json()) as { error: string }).error, /nope/);
+    assert.equal((await post({ acceptance: 'orders export as CSV', commands: 'workspace' })).status, 200);
+    const ready = await until(() => {
+      const cur = b.e.mustItem(it.id);
+      return cur.stage === 'build' ? cur : undefined;
+    }, 10_000, 'build after the form');
+    assert.equal(ready.fields.acceptance, 'orders export as CSV');
+    assert.equal(ready.commands.mode, 'workspace');
+  } finally {
+    await b.close();
+  }
+});

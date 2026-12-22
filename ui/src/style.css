@@ -210,6 +210,13 @@ main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: a
 .md pre, pre.raw { font-size: 12.5px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; margin: 0; }
 .md { overflow-wrap: anywhere; }
 
+.needs-reply .field { margin-bottom: 12px; }
+.needs-reply .field > span { color: var(--text); font-weight: 400; font-size: 13.5px; }
+.choices { display: flex; flex-direction: column; gap: 6px; }
+.choice { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; cursor: pointer; }
+.choice.sel { border-color: var(--accent); background: var(--accent-soft); }
+.choice input { width: auto; margin-top: 3px; }
+.needs > header .muted:last-child { white-space: nowrap; flex: none; }
 .evidence { margin-top: 10px; border-top: 1px solid var(--line); }
 .ev { display: grid; grid-template-columns: 120px 1fr; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13.5px; }
 .ev-k { color: var(--muted); display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }

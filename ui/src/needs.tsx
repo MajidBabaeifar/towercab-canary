@@ -21,6 +21,70 @@ const KIND_LABEL: Record<Attention['kind'], string> = {
   other: 'Needs you',
 };
 
+/** ENG-16: what the flow needs before work starts, as a form; the coordinator can ask instead. */
+function Interview({ d, a, onDone }: { d: Detail; a: Attention; onDone: () => void }) {
+  const [v, setV] = useState<Record<string, string>>({});
+  const set = (k: string, x: string) => setV({ ...v, [k]: x });
+  const ready = a.fields.every((f) => (v[f.id] ?? '').trim());
+  const send = async () => {
+    await api('POST', `/api/items/${d.id}/interview`, { fields: v });
+    toast(`Started: ${d.title}`);
+    onDone();
+  };
+  return (
+    <div class="needs-reply">
+      {a.fields.map((f) => (
+        <label class="field">
+          <span>
+            <b>{f.id.replace(/_/g, ' ')}</b> · {f.what}
+          </span>
+          {f.options.length > 0 && !f.free ? (
+            <div class="choices">
+              {f.options.map((o) => (
+                <label class={`choice ${v[f.id] === o.id ? 'sel' : ''}`}>
+                  <input type="radio" name={`${d.id}-${f.id}`} checked={v[f.id] === o.id} onChange={() => set(f.id, o.id)} />
+                  <span>
+                    <b>{o.id.replace(/_/g, ' ')}</b>
+                    {o.label !== o.id ? ` · ${o.label}` : ''}
+                  </span>
+                </label>
+              ))}
+            </div>
+          ) : f.options.length > 0 ? (
+            <>
+              <input list={`${d.id}-${f.id}`} value={v[f.id] ?? ''} placeholder="Pick one or type another" onInput={(e) => set(f.id, (e.target as HTMLInputElement).value)} />
+              <datalist id={`${d.id}-${f.id}`}>
+                {f.options.map((o) => (
+                  <option value={o.id} />
+                ))}
+              </datalist>
+            </>
+          ) : (
+            <textarea rows={2} value={v[f.id] ?? ''} onInput={(e) => set(f.id, (e.target as HTMLTextAreaElement).value)} />
+          )}
+        </label>
+      ))}
+      <div class="needs-actions">
+        <Act class="primary" disabled={!ready} onAct={send}>
+          Start the work
+        </Act>
+        {d.coordinator.configured && (
+          <Act
+            class="link"
+            onAct={() =>
+              api<{ session: string }>('POST', `/api/items/${d.id}/coordinator`).then((r) => {
+                go(`/${d.id}/agents/${r.session}`);
+              })
+            }
+          >
+            Talk it through with the coordinator instead
+          </Act>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const focusOnce = (el: HTMLTextAreaElement | null) => {
   if (!el || el.dataset.f) return;
   el.dataset.f = '1';
@@ -208,13 +272,7 @@ export function NeedsCard({ d, now, home, onDone }: { d: Detail; now: number; ho
           <span class="muted hint">Permission prompts are only ever answered by you.</span>
         </div>
       )}
-      {a.kind === 'interview' && (
-        <div class="needs-actions">
-          <a class="btn primary" href={`#${terminal}`}>
-            Open the conversation
-          </a>
-        </div>
-      )}
+      {a.kind === 'interview' && <Interview d={d} a={a} onDone={done} />}
       {a.kind === 'blocked' && (
         <div class="needs-actions">
           <Act class="primary" onAct={() => api('POST', `/api/items/${d.id}/op`, { action: 'resume', args: [], reason: 'try again from the app', rev: d.rev }).then(() => { toast(`Trying again: ${d.title}`); done(); })}>

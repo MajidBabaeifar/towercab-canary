@@ -430,6 +430,16 @@ export class Engine extends EventEmitter {
     return (wf.workflows.find((w) => w.id === item.route)?.stages ?? []).map((sid) => ({ stage: sid, title: wf.stages[sid]?.title ?? sid, needs: wf.stages[sid]?.needs ?? {} }));
   }
 
+  /** ENG-16: the person fills in what the interview asks for, from the page or `tcb interview`. */
+  answerInterview(item: Item, fields: Record<string, unknown>): { ok: boolean; message: string } {
+    const run = this.store.activeStepRuns(item.id).find((r) => r.stage === INTERVIEW_STAGE && r.status === 'running');
+    const handler = run?.session_id ? this.submitters.get(run.session_id) : undefined;
+    if (item.stage !== INTERVIEW_STAGE || !handler) return { ok: false, message: `WI-${item.id} is not waiting for interview answers` };
+    const clean = Object.fromEntries(Object.entries(fields).filter(([, v]) => typeof v !== 'string' || v.trim()).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v]));
+    const r = handler({ outputs: { fields: clean } }) as { ok: boolean; message?: string };
+    return { ok: r.ok, message: r.message ?? '' };
+  }
+
   /** ENG-16: set the interview's answers on the item. */
   private applyInterview(item: Item): Item {
     const run = this.store.lastStepRun(item.id, 'interview', INTERVIEW_STAGE);
