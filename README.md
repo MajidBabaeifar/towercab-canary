@@ -1,92 +1,189 @@
-# tcb
+<p align="center">
+  <img src="ui/public/favicon.svg" width="96" height="96" alt="Towercab logo: a control tower under a beacon">
+</p>
 
-tcb is a general builder of AI-native workflows. You write your own flow in one YAML file: the
-stages a task goes through, which AI agents, scripts and people do each step, and where it waits
-for you. tcb runs it, comes to you only when it needs you, and lets you open any task to see its
-stages and its agents' live terminals. It runs in a desktop app or headless, so any shell or Claude
-Code session can drive it with the `tcb` command.
+<h1 align="center">Towercab</h1>
 
-It runs on one machine for one person. By default agents cannot push, use the network or see
-secrets; the flow file opens each of these per agent, up to fully open. tcb gets repositories from
-GitHub itself (using your `gh` sign-in) and gives every task its own worktree. A ticket that lacks
-what the flow needs is interviewed first. MIT licence. Needs Node ≥ 24.
+<p align="center">
+  <strong>Run a team of coding agents from one page.</strong><br>
+  You describe the work. Agents build, review and ship it through the flow you wrote, and come to
+  you only for the decisions that are yours.
+</p>
 
-## tcb and your flow
+<p align="center">
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#safety">Safety</a> ·
+  <a href="#docs">Docs</a>
+</p>
 
-tcb is the engine; each user brings the work: their flow file, the prompts and scripts their steps
-run, and plugins that bring in tickets from their tracker. tcb ships no tracker and no house flow of
-its own. [`examples/delivery/`](examples/delivery) is a demo flow to learn from; your own flow
-belongs in your own repository. [`specs/README.md`](specs/README.md) says how to tell which side a
-change belongs to.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/overview-dark.png">
+  <img src="docs/assets/overview-light.png" alt="Towercab's Today page: three things need you, each as a card you can answer in place. A question from an agent with three options to pick from, a blocked item with a Try again button, and an approval. The rail on the left lists every item by who has to act.">
+</picture>
 
-## Try it
+## What it is
 
-```sh
-npm install
-npm run build   # bundles the UI into ui/dist
-npm link        # puts the tcb command on your PATH (npm unlink -g tcb removes it)
-```
+Towercab runs AI coding agents on your own machine and keeps you in charge of them. You write a
+*flow* in one YAML file: the stages a piece of work goes through, which agents, scripts and people
+do each step, and where it waits for you. Towercab runs every item through it, each in its own git
+worktree, and brings you one page that answers three questions: what needs me, what is moving, and
+what happened while I was away.
 
-Without `npm link`, write `node src/cli/tcb.ts` wherever this README says `tcb`.
+It is built for one person running many agents. You do not read terminals to stay in control. An
+agent's question arrives as a card with its options; an approval shows what was done, what the
+reviewer said and the changes; you answer where you are asked. The terminals are still there, one
+click away, and you can type into any of them.
 
-To see the demo flow with mock agents, in a desktop window:
-
-```sh
-node examples/delivery/tools/make-demo-repo.mjs   # throwaway git repo for the demo
-tcb --home examples/delivery app --adapter-override '*=mock' --time-scale 20
-tcb --home examples/delivery load tracker         # loads the 23 demo tickets (4 refused, with reasons)
-```
-
-- `app` starts the server in the background and opens the desktop app, where keys like Ctrl+W reach
-  the terminal instead of the window. `tcb --home examples/delivery stop` stops the server.
-- `serve` instead runs the server in the foreground and prints `http://127.0.0.1:<port>/?token=<t>`
-  to open in a browser. The default port is 7420.
-- `--adapter-override '*=mock'` runs every agent as a mock, so nothing calls a real model.
-  `--time-scale 20` makes every workflow duration 20 times shorter.
-- `--home` is the folder with the workflow file; tcb keeps its database, logs and worktrees in
-  its `run/` folder. To start over: stop, delete `run/`, and run `make-demo-repo.mjs` again.
-- `tcb validate` checks a workflow file without starting a server.
-- `tcb doctor` checks that the machine is ready (Node, git, `claude`, `gh` sign-in, `tcb` on PATH,
-  the workflow file, the server) and says what to do about anything missing. It changes nothing.
-
-## Headless, and from a Claude session
-
-`tcb start` runs the server in the background, `tcb stop` stops it and `tcb restart` starts it again on the same port with the same options. Everything the UI does is a
-command: `tcb items`, `tcb show WI-3`, `tcb screen WI-3` (what an agent's terminal shows),
-`tcb wait --for your_move`, `tcb approve WI-3`, `tcb send WI-3 "text"`. `tcb skill install` writes
-`tcb guide` as a Claude Code skill, so a plain Claude session on the machine can drive tcb when you
-ask it to.
+The command is `tcb`. The website is [towercab.com](https://towercab.com).
 
 ## How it works
 
+```mermaid
+flowchart LR
+  I["An item<br/>one line, or a ticket"] --> Q["Details<br/>a short form, only if needed"]
+  Q --> B["Build<br/>an agent in its own worktree"]
+  B --> R["Review<br/>another agent, read-only"]
+  R -- "fail" --> B
+  R -- "pass" --> G{"Your approval<br/>by autonomy level"}
+  G -- "rework" --> B
+  G -- "approve" --> M(["Pull request, checks, merge"])
+```
+
+1. **You describe the work.** One line is enough: type it in the app, run `tcb create`, or let a
+   plugin bring in tickets from your tracker. If the flow needs something the item lacks, such as
+   which repository or what done means, you fill in a short form before work starts.
+2. **Agents work through your flow.** Each step is an agent, a script or a person. The example flow
+   builds, has a second agent review, opens a pull request and follows its checks. An agent that
+   needs you asks once, with the options and a recommendation, and keeps working on the rest.
+3. **You answer where you are asked.** The Today page shows every question and approval as a card:
+   buttons for a decision, a reply field for a question. An approval shows what was done, the
+   review's verdict and the changes. Your answer goes straight to the agent that asked.
+4. **You stay oriented.** Every item shows where it stands, what happened since you last looked,
+   its history in plain sentences, how long its agents worked and how many tokens they wrote. One
+   key takes you to the next item that needs you.
+
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/item-dark.png">
+        <img src="docs/assets/item-light.png" alt="An item waiting for approval: its stages with Build, Review and Checks done, and a card asking to approve the merge that shows what was done, the review's verdict, the pull request and Approve and Rework buttons.">
+      </picture>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/question-dark.png">
+        <img src="docs/assets/question-light.png" alt="An agent's question on its item: three numbered options offered as quick replies, a reply field, and a link to the agent's terminal.">
+      </picture>
+    </td>
+  </tr>
+</table>
+
+The words Towercab uses:
+
 | Term | Meaning |
 |---|---|
-| Work item | One unit of work (`WI-<n>`). Statuses: active, blocked, done, dropped, cancelled. |
-| Workflow (route) | An ordered line of stages; each item picks one when it is created. |
-| Stage | Runs its steps in order, then its gate, then follows an edge based on the outcome. |
-| Step | An agent, a script, a person, parallel actors, or a polling wait. |
-| Gate | Conditions after the steps: check, verdict, any, approval. |
-| Coordinator | One supervising agent per item, and the only terminal you type into: it asks you what agents need and passes your answers on. Across items you use the CLI (or a Claude session using it). |
-| Autonomy level | Defined in the file with a description and the approvals it passes on its own. |
-| Needs, interview | What a stage needs from a ticket; tcb's interview asks for anything missing before work starts. |
-| Repository | A name from the flow, `github:owner/name`, or a folder. tcb clones remotes into its cache and fetches before each task. |
+| Item | One piece of work (`WI-<n>`): active, blocked, done, dropped or cancelled. |
+| Flow | Your `workflow.yaml`: sources, actors, routes, stages, autonomy levels. |
+| Stage | Runs its steps in order, then its gate, then follows an edge chosen by the outcome. |
+| Step | An agent, a script, a person, several in parallel, or a wait that polls. |
+| Gate | What must hold after the steps: a check, a verdict, your approval. |
+| Autonomy level | Defined in the flow: a description and which approvals it passes on its own. |
+| Coordinator | An agent that knows one item. It runs only when you start it, to talk an item through or act on your word. |
 
-Every item sits in one section of the sidebar, which says who has to act: 🫵 Your move,
-🤖 Agent working, 💤 Waiting or ✅ Done. The full behaviour is in [`specs/`](specs/README.md).
+## Safety
 
-## Layout
+Towercab runs on your machine and listens only on 127.0.0.1. By default an agent cannot push, use
+the network or see your secrets: it works in its own worktree and its result reaches you as a
+change to approve. Your flow file opens each of these per agent, and your autonomy levels decide
+which approvals wait for you. Permission prompts are only ever answered by you.
 
-- `src/config/`: reading and validating `workflow.yaml` (errors carry `file:line:col`).
-- `src/engine/`: the engine (stages, steps, gates, edges), operator actions and sections, sources,
-  the coordinator hub and its MCP tools. `src/repos.ts`: repositories, hosts and the clone cache.
-- `src/server/`: the local HTTP + WebSocket API. `src/cli/`: the `tcb` command. `ui/`: the Preact page.
-  `desktop/`: the Electron window of `tcb app`.
-- `examples/delivery/`: spec, plan and build with verifier loops and person gates G1–G3.
+| | Default | Opened by |
+|---|---|---|
+| Pushing | Blocked for every session by git config and a hook | `push: true` on an actor |
+| Network and remote tools (`gh`, `curl`, `ssh`, …) | Denied | `network: true` on an actor |
+| Secrets in the environment | Filtered out | `secrets: true`, or named with `keep_env` |
+| Commands | Read-only ones run; the rest follow the item's command mode | `commands` and `security.agent_allowed_commands` in the flow |
+| Edits | Per actor: read-only, edits, or runs on its own with Claude's safety check | `permissions` on an actor |
+| Acting for you | An agent quotes your recent words, or its action becomes a proposal you confirm | — |
 
-## Checks
+The full rules are in [specs/safety.md](specs/safety.md).
+
+## Status
+
+Early. It works day to day for its author on Linux; expect rough edges and breaking changes.
+Towercab is free. Agents run through your own Claude Code, so their usage counts against your own
+subscription or API key; Towercab shows the time and tokens each item used, not money.
+Version 4 replaced the earlier pipeline (spec, plan and code pull requests with live deploy checks);
+that code is on the [`v3`](https://github.com/MajidBabaeifar/towercab/tree/v3) branch.
+
+## Requirements
+
+- Linux (macOS should work but is untested), Node.js 24 or newer, git.
+- [Claude Code](https://claude.com/claude-code) signed in (`claude`), for real agents. The demo
+  needs none: it runs with mock agents.
+- The GitHub CLI signed in (`gh auth login`), when your flow works on GitHub repositories.
+
+## Quickstart
+
+```sh
+git clone https://github.com/MajidBabaeifar/towercab && cd towercab
+npm ci && npm run build
+npm link
+```
+
+`npm link` puts the `tcb` command on your PATH. Then see the demo flow run with mock agents, which
+call no model:
+
+```sh
+node examples/delivery/tools/make-demo-repo.mjs
+tcb --home examples/delivery app --adapter-override '*=mock' --time-scale 20
+tcb --home examples/delivery load tracker
+```
+
+`app` opens the page in its own window; use `start` instead to run without one, and it prints the
+address to open in a browser. `tcb doctor` says whether the machine is ready and what to do about
+anything missing.
+
+For your own work, put a `workflow.yaml` in a folder of its own (start from
+[`examples/delivery/workflow.yaml`](examples/delivery/workflow.yaml)), point `tcb --home` or
+`TCB_HOME` at it, and run `tcb validate`.
+
+## Headless, and from a Claude session
+
+Everything the page does is a command: `tcb items`, `tcb show WI-3`, `tcb answer WI-3 "text"`,
+`tcb approve WI-3`, `tcb interview WI-3 repo=shop`, `tcb screen WI-3` (what an agent's terminal
+shows), `tcb wait --for your_move`. `tcb skill install` writes `tcb guide` as a Claude Code skill,
+so a plain Claude session on the machine can drive Towercab when you ask it to.
+
+## Towercab and your flow
+
+Towercab is the engine. You bring the work: your flow file, the prompts and scripts your steps run,
+and plugins that bring in tickets from your tracker. Towercab ships no tracker and no house flow;
+[`examples/delivery/`](examples/delivery) is a demo to learn from, and your own flow belongs in
+your own repository. [`specs/README.md`](specs/README.md) says how to tell which side a change
+belongs to.
+
+## Docs
+
+- [`specs/`](specs/README.md): what Towercab does, requirement by requirement. The specs are the
+  source of truth; the code follows them.
+- [`specs/ui.md`](specs/ui.md) the page, [`specs/workflow.md`](specs/workflow.md) the flow file,
+  [`specs/engine.md`](specs/engine.md) how items move, [`specs/agents.md`](specs/agents.md) agents
+  and the coordinator, [`specs/cli.md`](specs/cli.md) the command.
+
+## Development
 
 ```sh
 npm run typecheck
 npm test          # unit and integration tests
-npm run test:e2e  # all delivery fixtures driven to their end with mock agents
+npm run test:e2e  # the delivery example driven to its end with mock agents
 ```
+
+- `src/config/` reads and validates the flow file. `src/engine/` is the engine, the operator
+  actions and the agents' tools. `src/server/` is the local HTTP and WebSocket API. `src/cli/` is
+  the `tcb` command. `ui/` is the page (Preact). `desktop/` is the window of `tcb app`.
+
+Inspired by Anthropic's AI-Native SDLC Playbook. Towercab is not affiliated with or endorsed by
+Anthropic.
