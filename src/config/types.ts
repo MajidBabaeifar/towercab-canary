@@ -164,6 +164,8 @@ export interface AgentHostDef {
   own_initiative: boolean;
   max_own_actions_per_hour: number;
   edits: 'never' | 'while_no_writer';
+  /** AGT-9: `on_demand` starts the coordinator when the person asks for it (or an interview needs it); `always` starts one with every item */
+  start: 'on_demand' | 'always';
 }
 
 export interface NamingDef {

@@ -4,7 +4,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import WebSocket from 'ws';
+import { noisePatterns } from '../src/adapters.ts';
 import { needsPerson, HARMLESS } from '../src/commands.ts';
+import { waitsForPerson } from '../src/engine/ops.ts';
 import { loadWorkflowFile } from '../src/config/load.ts';
 import { boot, tmpHome, until, wf } from './helpers.ts';
 
@@ -101,7 +103,7 @@ test('security: the command mode decides which commands run', async () => {
   }
 });
 
-test('security: a refused command tells the agent to ask once through the coordinator', async () => {
+test('security: a refused command tells the agent to ask the owner once', async () => {
   const b = await boot(tmpHome(wf(`${MODES}actors:\n  agent: { adapter: mock, permissions: edit }\nstages:\n  - { id: a, gate: [{ approval: { id: G1 } }] }\n`)));
   try {
     const it = b.e.create({ title: 'refused', fields: { mock: { interview: { outputs: { fields: { commands: 'approve' } } } } } });
@@ -113,9 +115,9 @@ test('security: a refused command tells the agent to ask once through the coordi
     assert.match(r.reason ?? '', /needs the owner's OK/);
     assert.match(r.reason ?? '', /ask the owner once with tcb_ask/i);
     assert.match(r.reason ?? '', /keep working/);
-    // agents are told the owner reads only the coordinator
+    // agents are told the owner does not watch their terminal
     const stage = b.e.flow(it.version_id).stages.a;
-    assert.match(b.e.agentPrompt(b.e.mustItem(it.id), stage, { ...stage.steps[0], id: 'x', output: {} } as never), /owner reads only the coordinator/);
+    assert.match(b.e.agentPrompt(b.e.mustItem(it.id), stage, { ...stage.steps[0], id: 'x', output: {} } as never), /owner does not watch this terminal/);
   } finally {
     await b.close();
   }
@@ -143,18 +145,19 @@ test('coordinator: a relayed answer closes the question, is recorded and clears 
     const coord = b.hub.coordId(it.id);
     await until(() => b.store.openDecisions(it.id).find((d) => d.kind === 'question' && d.data.relayed), 10_000, 'a relayed question');
     const before = b.hub.describe(b.e.mustItem(it.id));
-    assert.equal(before.attention?.what, 'x asks');
+    assert.equal(before.attention?.what, 'x has a question');
+    assert.equal(before.attention?.reply, true);
     assert.equal(before.attention?.who, 'x');
     await b.hub.tool(coord, 'tcb_message', { to: 'x', text: 'use the 2024 table' });
     const after = b.hub.describe(b.e.mustItem(it.id));
     assert.equal(after.open.some((d) => d.kind === 'question'), false);
-    assert.notEqual(after.attention?.what, 'x asks');
+    assert.notEqual(after.attention?.what, 'x has a question');
     const relayed = after.messages.find((m) => m.kind === 'relayed');
     assert.equal(relayed?.text, 'use the 2024 table');
     assert.equal(after.messages.find((m) => m.kind === 'question')?.answer, 'use the 2024 table');
     // the coordinator's own question goes away once the owner answers it in the coordinator
     await b.hub.tool(coord, 'tcb_ask', { question: 'ship it today?' });
-    assert.equal(b.hub.describe(b.e.mustItem(it.id)).attention?.what, 'The coordinator asks you');
+    assert.equal(b.hub.describe(b.e.mustItem(it.id)).attention?.what, 'The coordinator has a question');
     await until(() => b.e.sessions.get(coord));
     b.hub.personInput(coord, 'yes, today\r');
     assert.equal(b.e.mustItem(it.id).ask, null);
@@ -170,7 +173,8 @@ test("coordinator: tcb_decide settles an approval with the owner's words", async
     const coord = b.hub.coordId(it.id);
     await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'approval'));
     const box = b.hub.describe(b.e.mustItem(it.id)).attention;
-    assert.equal(box?.what, 'Approve it: approve?');
+    assert.equal(box?.what, 'Approve it?');
+    assert.deepEqual(box?.choices.map((c) => c.id), ['approve', 'rework']);
     await assert.rejects(b.hub.tool(coord, 'tcb_decide', { choice: 'approve', owner_quote: 'go ahead' }), /owner's own recent words/);
     await until(() => b.e.sessions.get(coord));
     b.hub.personInput(coord, 'looks good, go ahead\r');
@@ -183,26 +187,96 @@ test("coordinator: tcb_decide settles an approval with the owner's words", async
   }
 });
 
-test('server: the page cannot type into a step agent', async () => {
+const ON_DEMAND = (body: string) => wf(body).replace(', start: always', '');
+
+test('coordinator: on demand, an item starts without one and its question reaches the person at once', async () => {
+  const b = await boot(tmpHome(ON_DEMAND(`actors:\n  agent: { adapter: mock }\n  asker: { adapter: mock, mock: mocks/ask.yaml }\nstages:\n  - { id: a, steps: [{ id: x, actor: asker, prompt: prompts/p.md }] }\n`), files));
+  try {
+    const it = b.e.create({ title: 'direct' });
+    const q = await until(() => b.store.openDecisions(it.id).find((d) => d.kind === 'question' && d.data.relayed), 10_000, 'the question in Needs you');
+    assert.equal(b.store.session(b.hub.coordId(it.id)), undefined, 'no coordinator was started');
+    const box = b.hub.describe(b.e.mustItem(it.id)).attention;
+    assert.equal(box?.kind, 'question');
+    assert.equal(box?.decision, q.id);
+    assert.equal(box?.why, 'which table?');
+    // the person answers from the page: it goes to the agent that asked and into the history
+    const res = await fetch(`http://127.0.0.1:${b.srv.port}/api/items/${it.id}/answer`, { method: 'POST', headers: { authorization: `Bearer ${b.srv.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ text: 'the 2024 table' }) });
+    assert.deepEqual(await res.json(), { ok: true, to: 'x' });
+    const after = b.hub.describe(b.e.mustItem(it.id));
+    assert.equal(after.open.some((d) => d.kind === 'question'), false);
+    assert.equal(after.messages.find((m) => m.kind === 'question')?.answer, 'the 2024 table');
+    assert.deepEqual(after.messages.filter((m) => m.kind === 'relayed').map((m) => [m.from, m.to, m.text]), [['you', 'x', 'the 2024 table']]);
+    assert.ok(after.activity.some((a) => a.who === 'you' && a.text === 'told x' && a.detail === 'the 2024 table'));
+  } finally {
+    await b.close();
+  }
+});
+
+test('coordinator: on demand, it starts when the person asks for it', async () => {
+  const b = await boot(tmpHome(ON_DEMAND(`actors:\n  agent: { adapter: mock }\nstages:\n  - { id: a, title: Approve it, gate: [{ approval: { id: G1 } }] }\n`)));
+  try {
+    const it = b.e.create({ title: 'on call' });
+    await until(() => b.store.openDecisions(it.id).some((d) => d.kind === 'approval'));
+    const sid = b.hub.coordId(it.id);
+    assert.equal(b.hub.describe(b.e.mustItem(it.id)).coordinator.started, false);
+    const res = await fetch(`http://127.0.0.1:${b.srv.port}/api/items/${it.id}/coordinator`, { method: 'POST', headers: { authorization: `Bearer ${b.srv.token}` } });
+    assert.deepEqual(await res.json(), { ok: true, session: sid });
+    await until(() => b.e.sessions.get(sid), 5000, 'the coordinator to run');
+    assert.equal(b.hub.describe(b.e.mustItem(it.id)).coordinator.started, true);
+  } finally {
+    await b.close();
+  }
+});
+
+test('server: the page types into any agent, and it is kept in the history', async () => {
   const b = await boot(tmpHome(wf(`actors:\n  agent: { adapter: mock }\n  asker: { adapter: mock, mock: mocks/ask.yaml }\nstages:\n  - { id: a, steps: [{ id: x, actor: asker, prompt: prompts/p.md }] }\n`), files));
   try {
-    const it = b.e.create({ title: 'watch' });
+    const it = b.e.create({ title: 'type' });
     const step = await until(() => b.store.sessions(it.id).find((s) => s.role === 'step' && b.e.sessions.get(s.id)));
-    const attach = (session: string, direct = false) =>
-      new Promise<boolean>((res, rej) => {
-        const ws = new WebSocket(`ws://127.0.0.1:${b.srv.port}/ws?token=${b.srv.token}`);
-        ws.on('open', () => ws.send(JSON.stringify({ t: 'attach', session, direct })));
-        ws.on('message', (raw) => {
-          const m = JSON.parse(String(raw)) as { t: string; ro?: boolean };
-          if (m.t !== 'replay') return;
-          ws.close();
-          res(!!m.ro);
-        });
-        ws.on('error', rej);
+    const ro = await new Promise<boolean>((res, rej) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${b.srv.port}/ws?token=${b.srv.token}`);
+      ws.on('open', () => ws.send(JSON.stringify({ t: 'attach', session: step.id })));
+      ws.on('message', (raw) => {
+        const m = JSON.parse(String(raw)) as { t: string; ro?: boolean };
+        if (m.t !== 'replay') return;
+        ws.close();
+        res(!!m.ro);
       });
-    assert.equal(await attach(step.id), true, 'a step agent is watch-only in the page');
-    assert.equal(await attach(b.hub.coordId(it.id)), false, 'the coordinator takes input');
-    assert.equal(await attach(step.id, true), false, 'tcb attach still reaches it from a shell');
+      ws.on('error', rej);
+    });
+    assert.equal(ro, false, 'a step agent takes typing from the page');
+    b.hub.personInput(step.id, 'carry on\r');
+    assert.ok(b.store.events(it.id).some((e) => e.type === 'relayed' && (e.data as { from: string; text: string }).from === 'you' && (e.data as { text: string }).text === 'carry on'));
+  } finally {
+    await b.close();
+  }
+});
+
+test('adapters: a Claude dialog that asks nothing about the work is recognised', () => {
+  const screen = ['  Teach auto mode about your environment?', '', '  Auto mode works better when it knows your environment.', '  ❯ 1. Yes', '    2. Not now'].join('\n');
+  assert.ok(noisePatterns('claude').some((p) => waitsForPerson(screen, [p])));
+  assert.equal(noisePatterns('claude').some((p) => waitsForPerson('Do you want to proceed?\n❯ 1. Yes', [p])), false, 'a permission prompt is never closed');
+  assert.deepEqual(noisePatterns('shell'), []);
+});
+
+test('explain: the history reads as sentences, with links and the last summary', async () => {
+  const home = tmpHome(wf(`actors:\n  agent: { adapter: mock }\nstages:\n  - { id: a, title: Build, steps: [{ id: x, actor: agent, prompt: prompts/p.md, output: { report: schemas/report.json } }] }\n  - { id: b, title: Approve it, gate: [{ approval: { id: G1 } }] }\n`));
+  const b = await boot(home);
+  try {
+    const it = b.e.create({ title: 'history', fields: { mock: { x: { outputs: { report: { summary: 'Opened https://github.com/acme/shop/pull/12 with the fix.' } } } } } });
+    const d0 = await until(() => b.store.openDecisions(it.id).find((d) => d.kind === 'approval'), 10_000, 'the approval');
+    const d = b.hub.describe(b.e.mustItem(it.id));
+    assert.equal(d.summary, 'Opened https://github.com/acme/shop/pull/12 with the fix.');
+    assert.deepEqual(d.links, [{ url: 'https://github.com/acme/shop/pull/12', label: 'Pull request #12' }]);
+    assert.deepEqual(d.activity.map((a) => `${a.who}: ${a.text}`), ['tcb: Created', 'tcb: Started Build', 'x: finished', 'tcb: Started Approve it: Build ended with pass', 'tcb: Waits for your decision']);
+    b.e.decide(d0.id, 'approve');
+    await until(() => b.e.mustItem(it.id).status === 'done');
+    assert.deepEqual(b.hub.describe(b.e.mustItem(it.id)).activity.slice(-2).map((a) => `${a.who}: ${a.text}`), ['you: chose approve on G1', 'tcb: Done']);
+    // the home page gets the item at a glance
+    const state = b.srv.state();
+    assert.equal(state.finished[0].summary, d.summary);
+    assert.equal(state.finished[0].links[0].label, 'Pull request #12');
+    assert.equal(state.inbox.length, 0);
   } finally {
     await b.close();
   }

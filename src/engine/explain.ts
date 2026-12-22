@@ -80,14 +80,22 @@ function short(s: string, n = 140): string {
   return one.length > n ? `${one.slice(0, n - 1)}…` : one;
 }
 
-/** UI-11: what needs the person, which agent it concerns, and why. The page shows it with a link
- * to the coordinator and nothing to answer with. */
+/** UI-11: what needs the person, in a form the page can answer from: a headline, the text behind
+ * it, the buttons to press and whether a written reply is taken. */
 export interface Attention {
+  kind: 'blocked' | 'prompt' | 'approval' | 'person' | 'proposal' | 'held' | 'question' | 'ask' | 'interview' | 'talk' | 'idle' | 'other';
   what: string;
   who: string;
   why: string | null;
-  /** a session the box may point at besides the coordinator (a waiting prompt) */
+  /** the agent to talk to or watch, if one is involved */
   session: string | null;
+  /** the open decision the buttons settle */
+  decision: number | null;
+  choices: { id: string; label: string; primary: boolean }[];
+  /** choices that need a comment saying what to change */
+  comment_for: string[];
+  /** a written reply is taken (and sent to `session`, or settles `decision`) */
+  reply: boolean;
 }
 
 export interface AttentionInput {
@@ -98,36 +106,196 @@ export interface AttentionInput {
   ask: string | null;
   stage_title: string;
   context: EntryContext;
-  open: { kind: string; ref: string; prompt: string | null; relayed: boolean; by: string | null }[];
+  open: { id: number; kind: string; ref: string; prompt: string | null; relayed: boolean; by: string | null; choices: string[]; labels: Record<string, string>; comment: unknown; from_session?: string | null }[];
   sessions: { id: string; role: string; name: string; glyph: string }[];
-  /** names of the steps running now */
-  running: string[];
+  /** the steps running now, with their sessions */
+  running: { step: string; session: string | null; talk: boolean }[];
 }
+
+const POSITIVE = ['approve', 'confirm', 'pass', 'yes', 'done', 'release'];
 
 export function attentionOf(a: AttentionInput): Attention | null {
   if (a.section !== 'your_move') return null;
   const c = a.context;
-  const cameFrom = c.fromTitle ? `Came from ${c.fromTitle} (${c.outcome})${c.text ? `: ${short(c.text, 300)}` : ''}` : c.reason || null;
-  const about = c.step ?? a.running[0] ?? 'the coordinator';
-  if (a.status === 'blocked') return { what: 'Blocked', who: c.step ?? a.running[0] ?? 'the item', why: a.blocked_reason, session: null };
+  const cameFrom = c.fromTitle ? `${c.fromTitle} ended with ${c.outcome}${c.text ? `:\n\n${c.text}` : '.'}` : c.reason || null;
+  const about = c.step ?? a.running[0]?.step ?? 'the item';
+  const base = { session: null, decision: null, choices: [], comment_for: [], reply: false } satisfies Partial<Attention>;
+  const buttons = (o: AttentionInput['open'][number]) => {
+    const need = (o.comment as { required_if?: string[] } | null)?.required_if ?? [];
+    return {
+      decision: o.id,
+      choices: o.choices.map((id, i) => ({ id, label: o.labels[id] ?? id.charAt(0).toUpperCase() + id.slice(1).replace(/_/g, ' '), primary: POSITIVE.includes(id) || (i === 0 && !o.choices.some((x) => POSITIVE.includes(x))) })),
+      comment_for: need,
+    };
+  };
+  if (a.status === 'blocked') return { ...base, kind: 'blocked', what: 'This item is blocked', who: about, why: a.blocked_reason };
   const waiting = a.sessions.find((s) => s.glyph === 'needs_you');
   if (waiting) {
-    const coord = waiting.role === 'coordinator';
-    return { what: `${coord ? 'The coordinator' : waiting.name} stopped at a prompt in its terminal`, who: coord ? 'the coordinator' : waiting.name, why: a.reason, session: coord ? null : waiting.id };
+    const ask = a.reason.includes(': ') ? a.reason.slice(a.reason.indexOf(': ') + 2) : null;
+    return { ...base, kind: 'prompt', what: `${waiting.name} asks for permission in its terminal`, who: waiting.name, why: ask, session: waiting.id };
   }
   const pick = (k: string) => a.open.find((o) => o.kind === k);
   const approval = pick('approval');
-  if (approval) return { what: `${a.stage_title}: approve?`, who: about, why: approval.prompt ?? cameFrom, session: null };
+  if (approval) return { ...base, ...buttons(approval), kind: 'approval', what: `${a.stage_title}?`, who: about, why: approval.prompt ?? cameFrom };
   const person = pick('person');
-  if (person) return { what: `${a.stage_title}: where next?`, who: about, why: cameFrom ?? person.prompt, session: null };
+  if (person) return { ...base, ...buttons(person), kind: 'person', what: 'Where should this go next?', who: about, why: cameFrom ?? person.prompt };
   const proposal = pick('proposal');
-  if (proposal) return { what: `${proposal.by ?? 'An agent'} proposes an action`, who: proposal.by ?? 'an agent', why: proposal.prompt, session: null };
+  if (proposal) return { ...base, ...buttons(proposal), kind: 'proposal', what: `${proposal.by ?? 'An agent'} wants to ${proposal.ref.replace(/_/g, ' ')}`, who: proposal.by ?? 'an agent', why: proposal.prompt };
   const held = pick('held') ?? pick('complete');
-  if (held) return { what: held.kind === 'held' ? `${held.ref} finished while you were typing` : `Is ${held.ref} finished?`, who: held.ref, why: held.prompt, session: null };
+  if (held) return { ...base, ...buttons(held), kind: 'held', what: held.kind === 'held' ? `${held.ref} finished while you were typing` : `Is ${held.ref} finished?`, who: held.ref, why: held.prompt };
   const question = a.open.find((o) => o.kind === 'question' && o.relayed);
-  if (question) return { what: `${question.ref} asks`, who: question.ref, why: question.prompt, session: null };
-  if (a.ask) return { what: 'The coordinator asks you', who: 'the coordinator', why: a.ask, session: null };
-  return { what: a.reason.charAt(0).toUpperCase() + a.reason.slice(1), who: a.running[0] ?? 'the coordinator', why: null, session: null };
+  if (question) return { ...base, kind: 'question', what: `${question.ref} has a question`, who: question.ref, why: question.prompt, session: question.from_session ?? null, decision: question.id, reply: true };
+  if (a.ask) return { ...base, kind: 'ask', what: 'The coordinator has a question', who: 'the coordinator', why: a.ask, session: a.sessions.find((s) => s.role === 'coordinator')?.id ?? null, reply: true };
+  const coord = a.sessions.find((s) => s.role === 'coordinator');
+  if (a.reason.includes('interviews you')) return { ...base, kind: 'interview', what: 'A few questions before work starts', who: 'the coordinator', why: 'The coordinator asks what is still missing, one question at a time. Answer in its terminal.', session: coord?.id ?? null };
+  const talk = a.running.find((r) => r.talk);
+  if (talk && a.reason.startsWith('talk to')) return { ...base, kind: 'talk', what: `${talk.step} wants to talk it through with you`, who: talk.step, why: 'It does not finish until you have talked to it. Reply here, or open its terminal.', session: talk.session, reply: true };
+  if (a.reason.endsWith('seems idle')) {
+    const r = a.running.find((x) => a.reason.startsWith(x.step)) ?? a.running[0];
+    return { ...base, kind: 'idle', what: `${r?.step ?? 'An agent'} has gone quiet`, who: r?.step ?? 'an agent', why: 'It is still running but has not written anything for a while. Tell it to carry on, or look at its terminal.', session: r?.session ?? null, reply: true };
+  }
+  return { ...base, kind: 'other', what: a.reason.charAt(0).toUpperCase() + a.reason.slice(1), who: a.running[0]?.step ?? 'the item', why: null };
+}
+
+/** The last thing a step of the item reported, for lists (UI-19). */
+export function summaryOf(runs: StepRun[]): string | null {
+  for (const r of runs.slice().reverse()) {
+    if (r.status !== 'passed') continue;
+    for (const v of Object.values(r.outputs)) {
+      const o = v && typeof v === 'object' ? (v as Record<string, unknown>) : null;
+      if (o && typeof o.summary === 'string' && o.summary) return o.summary;
+    }
+  }
+  return null;
+}
+
+/** Web links the item's steps reported (a pull request, a preview), newest first, each once (UI-19). */
+export function linksOf(runs: StepRun[]): { url: string; label: string }[] {
+  const out = new Map<string, string>();
+  const label = (url: string) => {
+    const pr = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(url);
+    if (pr) return `Pull request #${pr[2]}`;
+    const mr = /\/merge_requests\/(\d+)/.exec(url);
+    if (mr) return `Merge request !${mr[1]}`;
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  };
+  const walk = (v: unknown, depth: number) => {
+    if (typeof v === 'string') for (const m of v.matchAll(/https?:\/\/[^\s)>\]"'`]+/g)) out.set(m[0].replace(/[.,;:]+$/, ''), '');
+    else if (v && typeof v === 'object' && depth < 4) for (const x of Object.values(v)) walk(x, depth + 1);
+  };
+  for (const r of runs.slice().reverse()) walk(r.outputs, 0);
+  return [...out.keys()].slice(0, 6).map((url) => ({ url, label: label(url) }));
+}
+
+export interface Activity {
+  id: number;
+  ts: number;
+  /** who or what it concerns: `you`, an agent's name, or `tcb` */
+  who: string;
+  text: string;
+  /** the longer text behind it (a question, an answer, a report), if any */
+  detail: string | null;
+  tone: 'good' | 'bad' | 'you' | 'ask' | 'plain';
+}
+
+/** UI-20: the item's history as sentences a person can skim; bookkeeping events are left out. */
+export function activityOf(wf: Workflow, events: { id: number; ts: number; type: string; data: unknown }[], names: (session: string) => string): Activity[] {
+  const out: Activity[] = [];
+  for (const ev of events) {
+    const d = (ev.data ?? {}) as Record<string, unknown>;
+    const add = (who: string, text: string, tone: Activity['tone'] = 'plain', detail: string | null = null) => out.push({ id: ev.id, ts: ev.ts, who, text, detail, tone });
+    const str = (k: string) => String(d[k] ?? '');
+    switch (ev.type) {
+      case 'created':
+        add('tcb', `Created${d.source && d.source !== 'manual' ? ` from ${str('source')}` : ''}`);
+        break;
+      case 'stage': {
+        const title = stageTitle(wf, str('stage'));
+        const m = /^([\w-]+): ([\w@-]+)/.exec(str('reason'));
+        const from = m && wf.stages[m[1]] ? `${stageTitle(wf, m[1])} ended with ${m[2]}` : null;
+        if (['done', 'dropped', 'blocked'].includes(str('stage'))) break;
+        add('tcb', `${Number(d.visit) > 1 ? `Back to ${title} (visit ${String(d.visit)})` : `Started ${title}`}${from ? `: ${from}` : ''}`);
+        break;
+      }
+      case 'step_done':
+        add(str('step'), d.outcome && d.outcome !== 'pass' ? `finished with ${str('outcome')}` : 'finished', d.outcome === 'pass' || !d.outcome ? 'good' : 'plain');
+        break;
+      case 'step_failed':
+        add(str('step'), `failed on try ${str('attempt')}`, 'bad', str('error') || null);
+        break;
+      case 'verdict':
+        add(str('step'), `gave the verdict ${str('value')}`, d.value === 'pass' ? 'good' : 'bad');
+        break;
+      case 'gate_opened':
+        add('tcb', 'Waits for your decision', 'ask');
+        break;
+      case 'decided':
+        if (d.kind === 'wait') break;
+        add(d.choice === 'superseded' ? 'tcb' : 'you', d.kind === 'question' ? 'answered a question' : `chose ${str('choice')}${d.ref ? ` on ${str('ref').replace(/_/g, ' ')}` : ''}`, 'you', typeof d.comment === 'string' ? d.comment : null);
+        break;
+      case 'autonomy_passed':
+        add('tcb', `Passed ${str('ref').replace(/_/g, ' ')} on its own (autonomy ${str('level')})`);
+        break;
+      case 'remembered_answer':
+        add('tcb', `Used your remembered answer: ${str('choice')}`);
+        break;
+      case 'child_question':
+        add(names(str('from')), 'asked you', 'ask', str('question'));
+        break;
+      case 'relayed':
+        if (d.keys) break;
+        add(str('from') === 'you' ? 'you' : str('from'), `told ${str('to')}`, str('from') === 'you' ? 'you' : 'plain', str('text'));
+        break;
+      case 'ask_answered':
+        add('you', 'answered the coordinator', 'you', str('text'));
+        break;
+      case 'talk_required':
+        add(str('step'), 'wants to talk it through with you', 'ask');
+        break;
+      case 'interview':
+        add('tcb', `Needs to know first: ${((d.missing as string[]) ?? []).join(', ')}`, 'ask');
+        break;
+      case 'interviewed':
+        add('you', `answered the interview (${((d.fields as string[]) ?? []).join(', ')})`, 'you');
+        break;
+      case 'blocked':
+        add('tcb', 'Blocked', 'bad', str('reason'));
+        break;
+      case 'done':
+        add('tcb', 'Done', 'good');
+        break;
+      case 'dropped':
+      case 'cancelled':
+        add('tcb', ev.type === 'dropped' ? 'Dropped' : 'Cancelled', 'plain', str('reason') || null);
+        break;
+      case 'op':
+        if (['note'].includes(str('action'))) add(d.by === 'owner' ? 'you' : names(str('by')), 'noted', 'you', ((d.args as string[]) ?? []).join(' '));
+        else add(d.by === 'owner' ? 'you' : names(str('by')), `ran ${str('action').replace(/_/g, ' ')}${(d.args as string[] | undefined)?.length ? ` ${(d.args as string[]).join(' ')}` : ''}`, d.by === 'owner' ? 'you' : 'plain', str('reason') || null);
+        break;
+      case 'proposal_failed':
+        add('tcb', 'Could not carry out the confirmed action', 'bad', str('error'));
+        break;
+      case 'coordinator_failed':
+        add('tcb', 'The coordinator could not start', 'bad', str('error'));
+        break;
+      case 'trust_failed':
+        add('tcb', 'Could not mark the workspace as trusted', 'bad', str('error'));
+        break;
+      case 'dialog_closed':
+        add('tcb', `Closed a dialog in ${str('from')}'s terminal that asked nothing about the work`, 'plain', str('dialog'));
+        break;
+      case 'setup':
+        add('tcb', `Prepared the workspace (${str('command')})`);
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
 }
 
 /** UI-15: what a step run meant for the item, in a sentence. */

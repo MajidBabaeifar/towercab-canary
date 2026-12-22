@@ -3,14 +3,14 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { buildLaunch, promptPatterns, remoteDenied } from '../adapters.ts';
+import { buildLaunch, noisePatterns, promptPatterns, remoteDenied } from '../adapters.ts';
 import { canResume } from '../claude-trust.ts';
 import { needsPerson } from '../commands.ts';
 import { INTERVIEW_STAGE } from '../config/load.ts';
 import type { AgentActor, AgentHostDef } from '../config/types.ts';
 import { FINAL, type Decision, type Item, type SessionRow } from '../store.ts';
 import { coordinatorId, lastLines, type Engine } from './engine.ts';
-import { attentionOf, choiceLabels, entryContext, informLine, informText, runMeaning, stageTitle } from './explain.ts';
+import { activityOf, attentionOf, choiceLabels, entryContext, informLine, informText, linksOf, runMeaning, stageTitle, summaryOf } from './explain.ts';
 import { OpError, runOp, sectionOf, waitsForPerson, type OpAction, type Section } from './ops.ts';
 
 const IMPORTANT = ['blocked', 'gate_opened', 'child_question', 'talk_required', 'done'];
@@ -72,6 +72,8 @@ export class Hub {
   lineBuf = new Map<string, string>();
   /** step sessions known to wait at a prompt, so the coordinator hears about it once */
   prompted = new Set<string>();
+  /** AGT-10: when a noise dialog was last closed in a session */
+  private dismissed = new Map<string, number>();
   private timer?: NodeJS.Timeout;
   private sectionsAt = 0;
   private finalTimers = new Map<number, NodeJS.Timeout>();
@@ -80,7 +82,7 @@ export class Hub {
     this.e = e;
     e.on('event', (ev: { item: number | null; type: string; data: Record<string, unknown> }) => this.onEvent(ev));
     e.on('item-created', (id: number) => {
-      if (this.e.global().coordinator)
+      if (this.e.global().coordinator?.start === 'always')
         void this.startCoordinator(id).catch((err) => {
           if (!this.e.stopping) this.e.event(id, 'coordinator_failed', { error: (err as Error).message });
         });
@@ -271,13 +273,20 @@ export class Hub {
     const item = this.e.store.item(ev.item);
     if (!item) return;
     // an item that never got its coordinator (it failed while being created) gets one when the person acts on it
-    if (ev.type === 'op' && host && item.status === 'active' && !this.e.store.session(this.coordId(item.id)))
-      void this.startCoordinator(item.id).catch((err) => {
-        if (!this.e.stopping) this.e.event(item.id, 'coordinator_failed', { error: (err as Error).message });
-      });
+    const sid = this.coordId(item.id);
+    const fail = (err: unknown) => {
+      if (!this.e.stopping) this.e.event(item.id, 'coordinator_failed', { error: (err as Error).message });
+    };
+    const always = host?.start === 'always';
+    if (ev.type === 'op' && always && item.status === 'active' && !this.e.store.session(sid)) void this.startCoordinator(item.id).catch(fail);
     const text = informText(this.e, item, ev.type, ev.data);
     const informAs = ev.type === 'child_prompt' ? 'child_question' : ev.type;
-    if (ev.type === 'interview_waiting' || host?.inform.includes(informAs)) this.queue(this.coordId(ev.item), text, ev.type === 'interview_waiting' || IMPORTANT.includes(informAs), item.id);
+    if (ev.type === 'interview_waiting' && host) {
+      // AGT-9: the interview is a conversation, so it brings the coordinator in whatever `start` says
+      const queue = () => this.queue(sid, text, true, item.id);
+      if (this.e.sessions.get(sid)) queue();
+      else void this.startCoordinator(item.id, !!this.e.store.session(sid)).then(queue, fail);
+    } else if (host?.inform.includes(informAs) && (always || this.e.store.session(sid))) this.queue(sid, text, always && IMPORTANT.includes(informAs), item.id);
     if (ev.type === 'done' || ev.type === 'dropped' || ev.type === 'cancelled') {
       const grace = host ? this.e.clock.ms(host.final_grace) : 0;
       const t = setTimeout(() => void this.e.sessions.stop(this.coordId(ev.item as number), 2000), grace);
@@ -335,7 +344,8 @@ export class Hub {
       if (d.kind !== 'question' || d.data.relayed) continue;
       const item = this.e.store.item(d.item_id);
       const coordLive = item ? !!this.e.sessions.get(this.coordId(item.id)) || this.e.store.session(this.coordId(item.id))?.state === 'hibernated' : false;
-      if ((d.due_at && now >= d.due_at) || !coordLive || !this.e.global().coordinator) {
+      // AGT-5: only a coordinator that starts with every item gets the first try at a question
+      if ((d.due_at && now >= d.due_at) || !coordLive || this.e.global().coordinator?.start !== 'always') {
         this.e.store.patchDecision(d.id, { data: { ...d.data, relayed: true } });
         this.e.changed(d.item_id);
       }
@@ -354,6 +364,17 @@ export class Hub {
         this.prompted.add(id);
         this.e.event(row.item_id, 'child_prompt', { from: row.name, session: id, screen: lastLines(l.tail, 4) });
       } else if (!waiting) this.prompted.delete(id);
+    }
+    // AGT-10: close dialogs that ask nothing about the work, so typed text is never lost in one
+    for (const [id, l] of this.e.sessions.live) {
+      const row = this.e.store.session(id);
+      const noise = noisePatterns(row?.adapter ?? null);
+      if (!row || !noise.length || now - (this.dismissed.get(id) ?? 0) < 2000) continue;
+      const hit = noise.find((p) => waitsForPerson(l.screen().join('\n'), [p]));
+      if (!hit) continue;
+      this.dismissed.set(id, now);
+      l.write('\x1b');
+      if (row.item_id !== null) this.e.event(row.item_id, 'dialog_closed', { session: id, from: row.name, dialog: hit });
     }
     // sessions' output times for the store (used by sections and the UI)
     for (const [id, l] of this.e.sessions.live) {
@@ -388,6 +409,8 @@ export class Hub {
         }
         // a person answering a child agent closes its question
         for (const d of this.e.store.openDecisions(row.item_id ?? -1)) if (d.kind === 'question' && d.data.from === sid) this.e.store.closeDecision(d.id, 'answered', line, this.e.now());
+        // UI-17: what the person tells an agent is part of the item's history
+        if (row.role !== 'coordinator' && row.item_id !== null) this.e.event(row.item_id, 'relayed', { from: 'you', to: row.name, session: sid, text: line, keys: false });
       }
       buf = buf.slice(i + 1);
       i = buf.search(/[\r\n]/);
@@ -395,6 +418,50 @@ export class Hub {
     this.lineBuf.set(sid, buf.replace(/\x7f/g, ''));
     this.e.changed(row.item_id ?? undefined);
     return true;
+  }
+
+  /** UI-17: the person's message to one agent, typed into its terminal and kept in the history.
+   * Several lines go in as one paste, so a TUI does not send the first line alone. */
+  tell(sid: string, text: string): void {
+    const row = this.e.store.session(sid);
+    const body = text.trim();
+    if (!row || !body) throw new OpError(400, 'nothing to send');
+    if (!this.e.sessions.get(sid)) throw new OpError(409, `${row.name} is not running, so it cannot read a message`);
+    const now = this.e.now();
+    this.e.sessions.write(sid, `${body.includes('\n') ? `\x1b[200~${body}\x1b[201~` : body}\r`, true);
+    this.e.store.patchSession(sid, { last_input_at: now });
+    this.e.store.addOwnerPrompt(sid, body.replace(/\s+/g, ' '), now);
+    if (row.item_id === null) return;
+    const it = this.e.store.item(row.item_id);
+    if (row.role === 'coordinator' && it?.ask) {
+      this.e.store.patchItem(it.id, { ask: null }, now);
+      this.e.event(it.id, 'ask_answered', { text: body });
+    }
+    for (const d of this.e.store.openDecisions(row.item_id)) if (d.kind === 'question' && d.data.from === sid) this.e.store.closeDecision(d.id, 'answered', body, now);
+    this.e.event(row.item_id, 'relayed', { from: 'you', to: row.name, session: sid, text: body, keys: false });
+    this.e.changed(row.item_id);
+  }
+
+  /** UI-16: the person answers what an item asks, straight from the page or `tcb answer`: an agent's
+   * question goes to that agent, the coordinator's own question to the coordinator. */
+  answer(item: Item, text: string, decision?: number): { to: string } {
+    const open = this.e.store.openDecisions(item.id).filter((d) => d.kind === 'question');
+    const d = decision !== undefined ? open.find((x) => x.id === decision) : open.at(-1);
+    if (d) {
+      const sid = String(d.data.from);
+      this.tell(sid, text);
+      return { to: this.e.store.session(sid)?.name ?? sid };
+    }
+    if (decision !== undefined) throw new OpError(409, `WI-${item.id} has no open question ${decision}`);
+    if (item.ask) {
+      this.tell(this.coordId(item.id), text);
+      return { to: 'coordinator' };
+    }
+    // nothing asked: the message goes to the agent working on the item now
+    const run = this.e.store.activeStepRuns(item.id).find((r) => r.session_id && this.e.sessions.get(r.session_id));
+    if (!run?.session_id) throw new OpError(409, `WI-${item.id} has no question open and no agent running`);
+    this.tell(run.session_id, text);
+    return { to: this.e.store.session(run.session_id)?.name ?? run.session_id };
   }
 
   // ------------------------------------------------------------ tools (AGT-7)
@@ -424,6 +491,7 @@ export class Hub {
       comment: d.data.comment ?? null,
       relayed: !!d.data.relayed,
       from: (d.data.from as string | undefined) ?? null,
+      from_session: d.kind === 'question' ? ((d.data.from as string | undefined) ?? null) : null,
       by: d.data.by ? (this.e.store.session(String(d.data.by))?.name ?? String(d.data.by)) : null,
     }));
     const stageTitleNow = stageTitle(wf, item.stage);
@@ -439,7 +507,9 @@ export class Hub {
         context: ctx,
         open,
         sessions,
-        running: runs.filter((r) => r.status === 'running' && r.entry === item.entry).map((r) => r.step),
+        running: runs
+          .filter((r) => r.status === 'running' && r.entry === item.entry)
+          .map((r) => ({ step: r.step, session: r.session_id, talk: wf.stages[r.stage]?.steps.find((x) => x.id === r.step)?.session?.talk === 'required' })),
       }),
       // ENG-18: how freely agents may run commands on this item
       commands: {
@@ -447,8 +517,18 @@ export class Hub {
         modes: Object.fromEntries(Object.entries(wf.commands.modes).map(([k, m]) => [k, m.description])),
         allowed: item.commands.allowed ?? [],
       },
-      // UI-13, UI-14: questions agents asked and what the coordinator passed on
+      // UI-13, UI-14: questions agents asked and what was passed on to them
       messages: this.messages(item),
+      // UI-19, UI-20: what to show at a glance, and the history in sentences
+      repo: item.repo,
+      branch: item.branch,
+      summary: summaryOf(runs),
+      links: linksOf(runs),
+      activity: activityOf(wf, this.e.store.events(item.id), (sid) => this.e.store.session(sid)?.name ?? sid).slice(-200),
+      description: typeof item.fields.description === 'string' ? item.fields.description : typeof item.fields.body === 'string' ? item.fields.body : null,
+      acceptance: typeof item.fields.acceptance === 'string' ? item.fields.acceptance : null,
+      coordinator: { configured: !!this.e.global().coordinator, started: !!this.e.store.session(this.coordId(item.id)) },
+      created_at: item.created_at,
       id: `WI-${item.id}`,
       key: item.key,
       title: item.title,

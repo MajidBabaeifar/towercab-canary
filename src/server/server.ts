@@ -198,6 +198,14 @@ export class WfServer {
         return this.hub.describe(it);
       }
       if (c === 'decide' && method === 'POST') return this.decide(item, body);
+      // UI-16: a written answer goes straight to the agent that asked
+      if (c === 'answer' && method === 'POST') return { ok: true, ...this.hub.answer(item, String(body.text ?? ''), body.decision === undefined ? undefined : Number(body.decision)) };
+      // AGT-9: the coordinator starts when the person asks for it
+      if (c === 'coordinator' && method === 'POST') {
+        if (!e.global().coordinator) throw new OpError(409, 'this flow has no coordinator');
+        await this.hub.startCoordinator(id, !!e.store.session(this.hub.coordId(id)));
+        return { ok: true, session: this.hub.coordId(id) };
+      }
       if (c === 'log' && method === 'GET') return e.store.events(id, Number(q.get('after') ?? 0));
       if (c === 'diff' && method === 'GET') return { diff: e.diffOf(item, q.get('attempt') === '1', q.get('stat') === '1') };
       if (c === 'purge' && method === 'POST') {
@@ -211,6 +219,10 @@ export class WfServer {
       if (c === 'replay' && method === 'GET') {
         const live = e.sessions.get(b);
         return { data: e.sessions.replay(row.log), live: !!live, cols: live?.cols ?? 120, rows: live?.rows ?? 32 };
+      }
+      if (c === 'tell' && method === 'POST') {
+        this.hub.tell(b, String(body.text ?? ''));
+        return { ok: true };
       }
       if (c === 'send' && method === 'POST') {
         const text = String(body.text ?? '') + (body.submit === false ? '' : '\r');
@@ -278,6 +290,8 @@ export class WfServer {
       reason: s.reason,
       progress: this.e.progress(item),
       rev: item.rev,
+      repo: item.repo,
+      created_at: item.created_at,
     };
   }
 
@@ -294,13 +308,52 @@ export class WfServer {
     const sections = (Object.keys(SECTION_TITLES) as Section[]).map((k) => ({ id: k, title: SECTION_TITLES[k], items: rows.filter((r) => r.section === k) }));
     // oldest first in Your move; newest first in Done
     for (const sec of sections) sec.items.sort((a, b) => (sec.id === 'done' ? b.updated_at - a.updated_at : a.entered_at - b.entered_at));
+    const live = [...e.sessions.live.keys()].map((id) => e.store.session(id));
+    const g = e.latest ? e.global() : null;
     return {
       workflow: e.latest ? { name: e.latest.wf.name, version: e.latest.id, levels: e.latest.wf.autonomy.levels, level_notes: Object.fromEntries(Object.entries(e.latest.wf.autonomy.defs).map(([k, d]) => [k, d.description ?? ''])) } : null,
       invalid: e.invalid?.map(formatDiagnostic) ?? null,
       stale: staleNotice(this.commit, this.checkout()),
       counts: { working: rows.filter((r) => r.section === 'agent_working').length },
+      // UI-18: what the home page answers from, without opening each item
+      inbox: sections[0].items.map((r) => this.hub.describe(e.mustItem(r.id))),
+      running: [...sections[1].items, ...sections[2].items].map((r) => this.brief(r.id)),
+      finished: sections[3].items.filter((r) => !r.old).slice(0, 8).map((r) => this.brief(r.id)),
+      system: {
+        agents: live.filter((x) => x && x.role !== 'coordinator').length,
+        max_agents: g?.limits.max_running_sessions ?? 0,
+        coordinators: live.filter((x) => x?.role === 'coordinator').length,
+        queued: e.admission.queue.length,
+        polls: e.poller.view(),
+        repos: g ? Object.keys(g.repos) : [],
+        sources: g ? Object.entries(g.sources).map(([id, x]) => ({ id, kind: x.kind })) : [],
+        routes: g ? g.workflows.map((w) => ({ id: w.id, title: w.title ?? w.id })) : [],
+      },
       sections,
       your_move: sections[0].items.length,
+    };
+  }
+
+  /** UI-18, UI-19: an item at a glance: where it is, the last thing reported, its links. */
+  brief(id: number) {
+    const item = this.e.mustItem(id);
+    const d = this.hub.describe(item);
+    return {
+      id: d.id,
+      title: d.title,
+      key: d.key,
+      status: d.status,
+      section: d.section,
+      section_since: d.section_since,
+      reason: d.reason,
+      stage_title: d.stage_title,
+      progress: d.progress,
+      repo: d.repo,
+      summary: d.summary,
+      links: d.links,
+      last: d.activity.at(-1) ?? null,
+      updated_at: item.updated_at,
+      agents: d.sessions.filter((x) => x.live).map((x) => ({ id: x.id, name: x.name, glyph: x.glyph })),
     };
   }
 
@@ -350,10 +403,8 @@ export class WfServer {
         const row = this.e.store.session(m.session);
         if (!row) return send(ws, { t: 'error', error: `no session ${m.session}` });
         st.attached = m.session;
-        // UI-13: on an item with a coordinator the page types only into the coordinator; other
-        // agents are watched. `tcb attach` (direct) can still reach them from a shell.
-        const watchOnly = !m.direct && row.role !== 'coordinator' && row.item_id !== null && this.e.store.sessions(row.item_id).some((s) => s.role === 'coordinator');
-        st.ro = !!m.ro || !row.interactive || watchOnly;
+        // UI-17: every agent's terminal takes typing; what is sent is kept in the item's history
+        st.ro = !!m.ro || !row.interactive;
         this.hub.viewers.set(m.session, (this.hub.viewers.get(m.session) ?? 0) + 1);
         send(ws, { t: 'replay', session: m.session, data: this.e.sessions.replay(row.log), ro: st.ro, live: !!this.e.sessions.get(m.session), view: this.hub.sessionView(row) });
         if (!this.e.sessions.get(m.session) && row.role === 'coordinator') void this.hub.wake(m.session);

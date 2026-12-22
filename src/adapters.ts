@@ -12,6 +12,14 @@ export const NODE_ARGS = ['--disable-warning=ExperimentalWarning'];
 /** Terminal text that means a Claude Code session waits for the person (trust and permission prompts). */
 export const CLAUDE_PROMPT_PATTERNS = ['Do you trust the files in this folder', 'Is this a project you created or one you trust', 'Do you want to proceed', 'Do you want to make this edit'];
 
+/** AGT-10: Claude Code dialogs that ask nothing about the work (tips, surveys, onboarding). tcb closes them
+ * with Escape, since typed text would otherwise land in the dialog and be lost. */
+export const CLAUDE_NOISE_PATTERNS = ['Teach auto mode about your environment', 'How is Claude doing this session', 'Enable auto-updates'];
+
+export function noisePatterns(adapter: string | null): string[] {
+  return adapter === 'claude' ? CLAUDE_NOISE_PATTERNS : [];
+}
+
 export function promptPatterns(adapter: string, configured: string[] | undefined): string[] {
   if (configured?.length) return configured;
   return adapter === 'claude' ? CLAUDE_PROMPT_PATTERNS : [];

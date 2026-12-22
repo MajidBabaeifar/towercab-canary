@@ -71,6 +71,7 @@ const HELP = `tcb [--home dir] [--json] <command>
   create --line "a3 KEY title"
   load <source> [--repo p]
   attach <item|session> [--child step] [--ro]             (Ctrl-] detaches)
+  answer <item> "text" [--decision n]                     (to the agent that asked, or the one working)
   send <target> "text" [--child step] [--no-submit]
   approve <item> [--comment c] | reject <item> --comment c | decide <item> <choice> [--comment c] | done <item>
   op <item> <action> [args...] --reason r [--carry n=ref] [--to stage] [--if verdict_pass|always] [--rev n]
@@ -461,6 +462,12 @@ export async function main(argv: string[]): Promise<number> {
     case 'attach': {
       if (!rest[0]) throw new Usage('attach <item|session> [--child step] [--ro]');
       await attach(home, await resolveSession(home, rest[0], a.flags.child as string | undefined), !!a.flags.ro);
+      return 0;
+    }
+    case 'answer': {
+      if (rest.length < 2) throw new Usage('answer <item> "text" [--decision n]');
+      const r = (await api(home, 'POST', `/api/items/${itemRef(rest[0])}/answer`, { text: rest.slice(1).join(' '), decision: a.flags.decision === undefined ? undefined : Number(a.flags.decision) })) as { to: string };
+      print(a, r, () => `sent to ${r.to}`);
       return 0;
     }
     case 'send': {
