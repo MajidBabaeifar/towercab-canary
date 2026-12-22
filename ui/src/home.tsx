@@ -1,7 +1,7 @@
 // The home page (UI-18): everything that needs you, answerable in place; what is moving; what
 // finished. It is what you read when you come back, instead of opening items one by one.
 
-import { ago, age, repoName, type Brief, type State } from './api.ts';
+import { ago, age, clock, plain, repoName, type Brief, type State } from './api.ts';
 import { NeedsCard } from './needs.tsx';
 import { Dot, Empty, sectionDot, Stepper } from './parts.tsx';
 
@@ -21,7 +21,7 @@ function BriefRow({ b, now }: { b: Brief; now: number }) {
         </div>
         <div class="brief-s">
           {done ? (
-            (b.summary ?? (b.status === 'done' ? 'Finished.' : `Ended: ${b.status}.`))
+            (b.summary ? plain(b.summary) : b.status === 'done' ? 'Finished.' : `Ended: ${b.status}.`)
           ) : (
             <>
               <b>{b.stage_title}</b> · {b.reason}
@@ -45,7 +45,8 @@ function BriefRow({ b, now }: { b: Brief; now: number }) {
 
 export function Home({ state, now, reload, seenAt }: { state: State; now: number; reload: () => void; seenAt: number }) {
   const s = state.system;
-  const fresh = state.finished.filter((b) => b.updated_at > seenAt).length;
+  const fresh = seenAt ? state.finished.filter((b) => b.updated_at > seenAt).length : 0;
+  const away = seenAt ? state.feed.filter((a) => a.ts > seenAt).slice(0, 8) : [];
   const bits = [
     state.inbox.length ? `${plural(state.inbox.length, 'thing')} ${state.inbox.length === 1 ? 'needs' : 'need'} you` : 'Nothing needs you',
     state.running.length ? `${plural(state.running.length, 'item')} in progress` : 'nothing in progress',
@@ -58,6 +59,30 @@ export function Home({ state, now, reload, seenAt }: { state: State; now: number
         <h1>Today</h1>
         <p class="lede">{bits.join(' · ')}.</p>
       </header>
+
+      {away.length > 0 && (
+        <section class="block since">
+          <h2>
+            While you were away <span class="muted">since {ago(seenAt, now)}</span>
+          </h2>
+          <ul class="timeline tight">
+            {away.map((a) => (
+              <li class={a.tone}>
+                <span class="t-time">{now - a.ts < 86400000 ? clock(a.ts) : ago(a.ts, now)}</span>
+                <span class="t-dot" />
+                <div class="t-body">
+                  <a href={`#/${a.item}`}>{a.title}</a>
+                  <span class="muted">
+                    {' '}
+                    · {a.who !== 'tcb' ? `${a.who} ` : ''}
+                    {a.text.charAt(0).toLowerCase() + a.text.slice(1)}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section class="block">
         <h2>

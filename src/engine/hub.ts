@@ -9,6 +9,7 @@ import { needsPerson } from '../commands.ts';
 import { INTERVIEW_STAGE } from '../config/load.ts';
 import type { AgentActor, AgentHostDef } from '../config/types.ts';
 import { FINAL, type Decision, type Item, type SessionRow } from '../store.ts';
+import { usageOf, type Usage } from '../usage.ts';
 import { coordinatorId, lastLines, type Engine } from './engine.ts';
 import { activityOf, attentionOf, choiceLabels, entryContext, informLine, informText, linksOf, runMeaning, stageTitle, summaryOf } from './explain.ts';
 import { OpError, runOp, sectionOf, waitsForPerson, type OpAction, type Section } from './ops.ts';
@@ -328,7 +329,7 @@ export class Hub {
       // never type into a line the person has started but not sent
       if (this.lineBuf.get(sid)) continue;
       // one line per item, sent one by one so a TUI never receives a bare newline mid-message
-      live.write(`${p.events.join(' | ')}\r`);
+      this.e.sessions.type(sid, p.events.join(' | '));
       this.pending.delete(sid);
     }
     // hibernate idle, unviewed hosts
@@ -343,9 +344,11 @@ export class Hub {
     for (const d of this.e.store.openDecisions()) {
       if (d.kind !== 'question' || d.data.relayed) continue;
       const item = this.e.store.item(d.item_id);
-      const coordLive = item ? !!this.e.sessions.get(this.coordId(item.id)) || this.e.store.session(this.coordId(item.id))?.state === 'hibernated' : false;
-      // AGT-5: only a coordinator that starts with every item gets the first try at a question
-      if ((d.due_at && now >= d.due_at) || !coordLive || this.e.global().coordinator?.start !== 'always') {
+      // AGT-5: only a coordinator that starts with every item gets the first try at a question; one
+      // that is still starting counts as there, one that crashed or ended does not
+      const row = item ? this.e.store.session(this.coordId(item.id)) : undefined;
+      const down = !!row && !this.e.sessions.get(row.id) && row.state !== 'hibernated';
+      if ((d.due_at && now >= d.due_at) || down || this.e.global().coordinator?.start !== 'always') {
         this.e.store.patchDecision(d.id, { data: { ...d.data, relayed: true } });
         this.e.changed(d.item_id);
       }
@@ -428,7 +431,8 @@ export class Hub {
     if (!row || !body) throw new OpError(400, 'nothing to send');
     if (!this.e.sessions.get(sid)) throw new OpError(409, `${row.name} is not running, so it cannot read a message`);
     const now = this.e.now();
-    this.e.sessions.write(sid, `${body.includes('\n') ? `\x1b[200~${body}\x1b[201~` : body}\r`, true);
+    // a whole message, not someone mid-sentence: it must not hold back an agent that is finishing (ENG-6)
+    this.e.sessions.type(sid, body.includes('\n') ? `\x1b[200~${body}\x1b[201~` : body);
     this.e.store.patchSession(sid, { last_input_at: now });
     this.e.store.addOwnerPrompt(sid, body.replace(/\s+/g, ' '), now);
     if (row.item_id === null) return;
@@ -520,14 +524,15 @@ export class Hub {
       // UI-13, UI-14: questions agents asked and what was passed on to them
       messages: this.messages(item),
       // UI-19, UI-20: what to show at a glance, and the history in sentences
-      repo: item.repo,
+      repo: item.repo ? item.repo.replace(/\.git$/, '') : null,
       branch: item.branch,
-      summary: summaryOf(runs),
+      summary: summaryOf(runs, (r) => !!r.actor && wf.actors[r.actor]?.kind === 'agent'),
       links: linksOf(runs),
       activity: activityOf(wf, this.e.store.events(item.id), (sid) => this.e.store.session(sid)?.name ?? sid).slice(-200),
       description: typeof item.fields.description === 'string' ? item.fields.description : typeof item.fields.body === 'string' ? item.fields.body : null,
       acceptance: typeof item.fields.acceptance === 'string' ? item.fields.acceptance : null,
       coordinator: { configured: !!this.e.global().coordinator, started: !!this.e.store.session(this.coordId(item.id)) },
+      usage: this.usage(sessions),
       created_at: item.created_at,
       id: `WI-${item.id}`,
       key: item.key,
@@ -627,7 +632,26 @@ export class Hub {
       started_at: s.started_at,
       ended_at: s.ended_at,
       exit_code: s.exit_code,
+      agent_session: s.agent_session,
+      // AGT-11: live sessions are read from Claude's conversation file, ended ones from what was kept
+      usage: (live && s.adapter === 'claude' && s.agent_session && typeof s.flags.cwd === 'string' ? usageOf(s.flags.cwd, s.agent_session) : null) ?? ((s.flags.usage as Usage | undefined) ?? null),
     };
+  }
+
+  /** AGT-11: what the item's agents used in all, counting a conversation that several steps continued once. */
+  usage(sessions: { role: string; agent_session: string | null; usage: Usage | null; started_at: number; ended_at: number | null }[]) {
+    const by = new Map<string, Usage>();
+    for (const s of sessions) if (s.usage && s.agent_session) by.set(s.agent_session, s.usage);
+    const sum = { output: 0, input: 0, cached: 0, turns: 0 };
+    for (const u of by.values()) {
+      sum.output += u.output;
+      sum.input += u.input;
+      sum.cached += u.cached;
+      sum.turns += u.turns;
+    }
+    const now = this.e.now();
+    const agent_ms = sessions.filter((s) => s.role === 'step' || s.role === 'helper').reduce((n, s) => n + Math.max(0, (s.ended_at ?? now) - s.started_at), 0);
+    return { ...sum, agent_ms, known: by.size > 0 };
   }
 
   async tool(sid: string, name: string, args: Record<string, unknown>): Promise<unknown> {
@@ -692,7 +716,10 @@ export class Hub {
         const text = `[from ${row.name}] ${raw}`;
         const keys = args.keys === true;
         if (keys && !e.sessions.get(target.id)) throw new OpError(409, `session ${target.id} is not running`);
-        if (e.sessions.get(target.id)) e.sessions.write(target.id, keys ? raw : `${text}\r`);
+        if (e.sessions.get(target.id)) {
+          if (keys) e.sessions.write(target.id, raw);
+          else e.sessions.type(target.id, text);
+        }
         else if (target.role === 'coordinator') {
           this.queue(target.id, text, true);
           await this.wake(target.id);

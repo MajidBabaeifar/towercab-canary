@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import AjvMod from 'ajv/dist/2020.js';
 import { buildLaunch, effectiveActor, promptPatterns } from '../adapters.ts';
 import { canResume, ownedByWf, trustFolder } from '../claude-trust.ts';
+import { usageOf } from '../usage.ts';
 import { INTERVIEW_STAGE, loadWorkflowFile } from '../config/load.ts';
 import type { ActorDef, AgentActor, Diagnostic, Edge, EdgeTarget, GateCond, ScriptActor, StageDef, StepDef, Workflow } from '../config/types.ts';
 import { evalExpr } from '../expr.ts';
@@ -903,12 +904,15 @@ export class Engine extends EventEmitter {
     }
     const log = join(this.runDir, 'sessions', `${row.id}.log`);
     const existing = this.store.session(row.id);
-    if (existing) this.store.patchSession(row.id, { state: 'running', ended_at: null, exit_code: null, agent_session: row.agent_session, started_at: this.now() });
-    else this.store.addSession({ ...row, log, started_at: this.now(), ended_at: null, last_output_at: null, last_input_at: null, exit_code: null });
+    if (existing) this.store.patchSession(row.id, { state: 'running', ended_at: null, exit_code: null, agent_session: row.agent_session, started_at: this.now(), flags: { ...existing.flags, ...row.flags, cwd } });
+    else this.store.addSession({ ...row, flags: { ...row.flags, cwd }, log, started_at: this.now(), ended_at: null, last_output_at: null, last_input_at: null, exit_code: null });
     const live = this.sessions.spawn({ id: row.id, argv, cwd, env, log, append: append || !!existing });
     live.exited.then((code) => {
       const cur = this.store.session(row.id);
       if (cur && cur.state !== 'hibernated') this.store.patchSession(row.id, { state: 'ended', ended_at: this.now(), exit_code: code });
+      // AGT-11: keep what the session used; its workspace may be gone later
+      const used = cur?.adapter === 'claude' && cur.agent_session ? usageOf(cwd, cur.agent_session) : null;
+      if (cur && used) this.store.patchSession(row.id, { flags: { ...(this.store.session(row.id)?.flags ?? cur.flags), usage: used } });
       // AGT-5: a question nobody can answer any more (its agent ended) no longer waits for anyone
       if (cur?.state !== 'hibernated' && row.item_id && !this.stopping)
         for (const d of this.store.openDecisions(row.item_id)) if (d.kind === 'question' && d.data.from === row.id) this.store.closeDecision(d.id, null, 'the agent that asked has ended', this.now());

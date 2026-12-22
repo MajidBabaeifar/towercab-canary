@@ -36,6 +36,8 @@ export interface Live {
 }
 
 const TAIL = 16_384;
+/** long enough for a terminal UI to see the text and the Enter as two inputs */
+export const ENTER_AFTER_MS = 250;
 
 /** Glob (only `*`) to regex. */
 export function globRe(g: string): RegExp {
@@ -132,6 +134,14 @@ export class Sessions extends EventEmitter {
     if (!s) return false;
     if (person) s.personInputAt = Date.now();
     s.write(data);
+    return true;
+  }
+
+  /** Types a line and presses Enter as a keystroke of its own (AGT-12): a terminal UI takes a burst
+   * of text that ends in Enter as a paste and leaves it unsent in its input field. */
+  type(id: string, text: string, person = false): boolean {
+    if (!this.write(id, text, person)) return false;
+    setTimeout(() => this.write(id, '\r', person), ENTER_AFTER_MS).unref();
     return true;
   }
 
